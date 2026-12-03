@@ -32,3 +32,11 @@ Must stay the same:
 - 2-qadamdagi 6 ta test har bir o'zgartirishdan keyin ham o'tadi.
 - Namoyish P03 dagi o'sha to'qqizta qatorni chiqaradi.
 - Poyga namoyishi hamon "Double booking!" ni ko'rsatadi, chunki refaktoring xatolarni tuzatmaydi.
+
+## What our code breaks
+- BookingService konstruktori aynan ReservationStore ni so'raydi (D: bog'liqliklar inversiyasi).
+  P07 da ma'lumotlar bazasidan foydalanish uchun biz BookingService ni tahrirlashimiz kerak bo'lardi.
+- BookingService konstruktori aynan EmailSender ni so'raydi (D va O: bog'liqliklar inversiyasi va ochiqlik/yopiqlik).
+  Tasdiqlashni SMS orqali ham yuborish uchun biz ishlayotgan BookingService ni tahrirlashimiz kerak bo'lardi, uni yangi kod bilan kengaytirib bo'lmaydi.
+- Testda xat yuborilishini muvaffaqiyatsiz qilishning imkoni yo'q (D). Xat yuborilmay qolsa ham bron saqlanishini isbotlay olmaymiz.
+- Barcha klasslar bitta hotel_booking.py faylida turadi (S). Kodni topish qiyin va har bir o'zgarish shu bitta faylga tegadi.
