@@ -26,7 +26,14 @@ I expect Nora's request (R7, 14-16 Nov) to be **Accepted R102**. Maya's stay
 12-14 covers the nights of the 12th and 13th, Nora arrives on the 14th, so
 they share no night. R101 is already Maya's, so the next id is R102.
 
-## What went wrong in the race
+## The race
+
+Prediction: when Maya and Omar book R7 for 12-14 Nov at the same moment, I
+expect R7 to end up with 2 Confirmed reservations, because both requests will
+check before either one saves.
+
+Result: the program printed "Confirmed reservations for R7 on 12-14 Nov: 2",
+which matches my prediction.
 
 Maya and Omar both asked for R7 for 12-14 Nov at the same moment, and both got
 Accepted (R101 and R102), so R7 had 2 Confirmed reservations for the same
