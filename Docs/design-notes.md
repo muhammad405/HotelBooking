@@ -46,3 +46,14 @@ on its own, but "check, then save" is not one indivisible step.
 
 A real fix (planned for later practices) must make the check and the save
 happen together, so only one request can do them at a time.
+
+# P04 design notes
+
+## Refactoring
+
+Refaktoringda kodning tuzilishi o'zgaradi (klasslar qayerda turishi, nimaga bog'liqligi, nomlari), lekin ilova qiladigan ishlarning hech biri o'zgarmasligi kerak.
+
+Must stay the same:
+- 2-qadamdagi 6 ta test har bir o'zgartirishdan keyin ham o'tadi.
+- Namoyish P03 dagi o'sha to'qqizta qatorni chiqaradi.
+- Poyga namoyishi hamon "Double booking!" ni ko'rsatadi, chunki refaktoring xatolarni tuzatmaydi.
