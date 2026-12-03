@@ -25,3 +25,17 @@ those nights.
 I expect Nora's request (R7, 14-16 Nov) to be **Accepted R102**. Maya's stay
 12-14 covers the nights of the 12th and 13th, Nora arrives on the 14th, so
 they share no night. R101 is already Maya's, so the next id is R102.
+
+## What went wrong in the race
+
+Maya and Omar both asked for R7 for 12-14 Nov at the same moment, and both got
+Accepted (R101 and R102), so R7 had 2 Confirmed reservations for the same
+nights. This broke the rule "one room, one night, at most one guest".
+
+The cause is in BookingService.reserve(): it first checks the store with
+has_overlap() and only later saves with save(). When the second request checks
+before the first one has saved, both see the room as free. Each step is correct
+on its own, but "check, then save" is not one indivisible step.
+
+A real fix (planned for later practices) must make the check and the save
+happen together, so only one request can do them at a time.
