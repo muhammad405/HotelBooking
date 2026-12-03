@@ -2,50 +2,25 @@
 
 ## Why design before code
 
-Low-level design decides which classes the app has (for example Room,
-Reservation and BookingService), what data each class stores and what
-operations it has, and which class calls which. For example, before saving a
-reservation, BookingService asks the reservation store whether the room is
-already taken on those nights. I draw this as UML diagrams before coding, so a
-rule like "one room, one night, at most one guest" is written in one place
-instead of being repeated in the website code and the front-desk code.
+Quyi darajadagi loyihalash dasturda qanday klasslar borligini (masalan Room, Reservation va BookingService), har bir klass qanday ma'lumot saqlashini va qanday metodlari borligini hamda qaysi klass qaysi birini chaqirishini hal qiladi. Masalan, bronni saqlashdan oldin BookingService bron omboridan so'raydi: bu tunlarda xona allaqachon bandmi? Men buni kod yozishdan oldin UML diagrammalari sifatida chizaman, shunda "bitta xona, bitta tun, ko'pi bilan bitta mehmon" qoidasi veb-sayt kodida ham, qabulxona kodida ham takrorlanmasdan, bir joyda yoziladi.
 
 ## Where the methods live
 
-`Cancel()` lives in Reservation, because cancelling only changes the
-reservation's own status from Confirmed to Cancelled, and only the reservation
-knows and owns its status.
+`Cancel()` Reservation klassida turadi, chunki bekor qilish faqat bronning o'z holatini Confirmed dan Cancelled ga o'zgartiradi, o'z holatini esa faqat bronning o'zi biladi va boshqaradi.
 
-`HasOverlap()` lives in ReservationStore, because only the store can see all
-the reservations, so only it can check whether a room is already taken on
-those nights.
+`HasOverlap()` ReservationStore klassida turadi, chunki faqat ombor barcha bronlarni ko'ra oladi, shuning uchun faqat u xona shu tunlarda band yoki band emasligini tekshira oladi.
 
 ## Prediction
 
-I expect Nora's request (R7, 14-16 Nov) to be **Accepted R102**. Maya's stay
-12-14 covers the nights of the 12th and 13th, Nora arrives on the 14th, so
-they share no night. R101 is already Maya's, so the next id is R102.
+Nora so'rovi (R7, 14–16-noyabr) uchun Accepted R102 natijasini kutaman. Mayaning 12–14 bronida 12- va 13-sana tunlari band, Nora esa 14-sanada keladi, shuning uchun ularda umumiy tun yo'q. R101 id si Mayada, demak keyingisi R102.
 
 ## The race
 
-Prediction: when Maya and Omar book R7 for 12-14 Nov at the same moment, I
-expect R7 to end up with 2 Confirmed reservations, because both requests will
-check before either one saves.
+Taxmin: Maya va Omar R7 ni 12–14-noyabrga bir paytda bron qilganda, R7 da 2 ta Confirmed bron bo'ladi deb o'ylayman, chunki ikkala so'rov ham birortasi saqlashidan oldin tekshiradi.
 
-Result: the program printed "Confirmed reservations for R7 on 12-14 Nov: 2",
-which matches my prediction.
+Natija: dastur "Confirmed reservations for R7 on 12-14 Nov: 2" deb chiqardi, ya'ni taxminim to'g'ri chiqdi.
 
-Maya and Omar both asked for R7 for 12-14 Nov at the same moment, and both got
-Accepted (R101 and R102), so R7 had 2 Confirmed reservations for the same
-nights. This broke the rule "one room, one night, at most one guest".
-
-The cause is in BookingService.reserve(): it first checks the store with
-has_overlap() and only later saves with save(). When the second request checks
-before the first one has saved, both see the room as free. Each step is correct
-on its own, but "check, then save" is not one indivisible step.
-
-A real fix (planned for later practices) must make the check and the save
-happen together, so only one request can do them at a time.
+Nima sodir bo'ldi: ikkala so'rov ham xonani bo'sh deb ko'rdi va ikkalasi ham Accepted oldi, natijada bitta xona va bir xil tunlar uchun ikkita Confirmed bron paydo bo'ldi. Muammo `reserve()` ichidagi `has_overlap()` tekshiruvi bilan `save()` saqlash chaqiruvi orasida paydo bo'ladi.
 
 # P04 design notes
 
