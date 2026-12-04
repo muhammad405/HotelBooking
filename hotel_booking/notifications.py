@@ -19,3 +19,13 @@ class EmailNotificationSender:
 
     def send_confirmation(self, reservation: Reservation) -> None:
         self.sent += 1
+
+
+class SmsNotificationSender:
+    """Added in Step 7 without changing BookingService. Simulated, like the email sender."""
+
+    def __init__(self) -> None:
+        self.sent = 0
+
+    def send_confirmation(self, reservation: Reservation) -> None:
+        self.sent += 1

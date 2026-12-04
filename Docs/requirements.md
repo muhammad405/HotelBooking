@@ -32,3 +32,7 @@ Proof: Maya cancels R101: True
 Bronni uning id si orqali topish mumkin.
 Check: R101 → Maya, R7, 12–14-noyabr, Confirmed.
 Proof: View R101: Maya, R7, Confirmed
+
+## R6 · Failed message
+Agar tasdiqlash xabarini yuborib bo'lmasa, bron saqlangan va Accepted holatida qoladi, xabar yuborilmagani esa bildiriladi.
+Check: pochta serveri ishlamayotganda Maya R7 ni 12–14-noyabrga bron qiladi → Accepted R101, bron saqlanadi va xabar yuborilmagani bildiriladi.

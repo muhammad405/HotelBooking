@@ -12,6 +12,7 @@ from hotel_booking.stores import ReservationStore
 class BookingResult:
     outcome: str
     reservation_id: str | None = None
+    notification_failed: bool = False
 
     def __str__(self) -> str:
         return self.outcome if self.reservation_id is None else f"{self.outcome} {self.reservation_id}"
@@ -40,7 +41,11 @@ class BookingService:
 
         reservation = Reservation(f"R{101 + self.store.count()}", guest, room, stay)
         self.store.save(reservation)
-        self.notifications.send_confirmation(reservation)
+        try:
+            self.notifications.send_confirmation(reservation)
+        except Exception:
+            # R6: the booking is already saved, so a failed message must not undo or hide it.
+            return BookingResult("Accepted", reservation.id, notification_failed=True)
         return BookingResult("Accepted", reservation.id)
 
     def cancel(self, reservation_id: str) -> bool:
