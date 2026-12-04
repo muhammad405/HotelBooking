@@ -46,3 +46,20 @@ Must stay the same:
 - Tests: 6 ta test o'tdi (6 ta yashil), hech bir test tanasi o'zgarmagan.
 - Demo: namoyish P03 dagi o'sha to'qqizta qatorni aynan bir xil chiqardi.
 - Race: poyga hamon ikki marta bron qildi (Confirmed reservations for R7 on 12-14 Nov: 2, "Double booking!"), chunki refaktoring xatti-harakatni emas, faqat tuzilmani o'zgartiradi. Xatoni P09 tuzatadi.
+
+# P06 design notes
+
+## Before
+
+- Tests: 8 ta test o'tdi (8 ta yashil).
+- Demo: namoyish P04 dagi o'sha to'qqizta qatorni chiqardi.
+- Race: poyga hamon ikki marta bron qildi ("Double booking!").
+
+## Modules
+
+| Module | Public contract (boshqalar foydalanishi mumkin) | Internal code (faqat modulning o'zi, ulash kodi va testlar) |
+|---|---|---|
+| Rooms | Room, xonalar katalogi va'dasi | InMemoryRoomCatalog |
+| Reservations | BookingService, BookingResult, Reservation, DateRange, Guest, ReservationStatus, ombor va'dasi | InMemoryReservationStore |
+| Payments | PaymentStatus, to'lov servisi va'dasi | SimulatedPaymentService |
+| Notifications | Confirmation, bildirishnoma yuboruvchi va'dasi | EmailNotificationSender, SmsNotificationSender |
