@@ -63,3 +63,19 @@ Must stay the same:
 | Reservations | BookingService, BookingResult, Reservation, DateRange, Guest, ReservationStatus, ombor va'dasi | InMemoryReservationStore |
 | Payments | PaymentStatus, to'lov servisi va'dasi | SimulatedPaymentService |
 | Notifications | Confirmation, bildirishnoma yuboruvchi va'dasi | EmailNotificationSender, SmsNotificationSender |
+
+## Architecture rules
+
+- Reservations boshqa modullarning faqat ochiq kontraktlaridan foydalanadi: BookingService Notifications kontraktidan foydalanishi mumkin, email yuboruvchidan esa hech qachon.
+- Rooms hech qanday boshqa modulga bog'liq emas: u bronlar, pul yoki xabarlar haqida hech narsa bilmaydi.
+- Payments va Notifications Reservations ga bog'liq emas: strelkalar bir tomonga, Reservations dan tashqariga yo'naladi.
+
+## After
+
+- Tests: 8 ta test o'tdi (8 ta yashil), yana 3 ta arxitektura kontrakti saqlandi (jami 11 ta tekshiruv).
+- Demo: namoyish P04 dagi o'sha to'qqizta qatorni chiqardi, "Before" bo'limidagi bilan bir xil.
+- Race: poyga hamon ikki marta bron qildi ("Double booking!"), "Before" dagi bilan bir xil.
+
+## Broken on purpose
+
+Reservations qoidasi buzildi ("faqat ochiq kontraktlardan foydalanadi"): reservations/booking.py ga Notifications ning ichki EmailNotificationSender ini import qilish qatori qo'shilganda lint-imports "hotel_booking.reservations.booking -> hotel_booking.notifications.internal" deb xabar berdi (Contracts: 2 kept, 1 broken). Qatorni olib tashlagach hamma tekshiruv yana yashil bo'ldi.

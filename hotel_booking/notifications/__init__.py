@@ -1,31 +1,20 @@
+"""Notifications: telling guests what happened. Public contract: Confirmation and NotificationSender."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import date
 from typing import Protocol
 
-from hotel_booking.domain import Reservation
+
+@dataclass(frozen=True)
+class Confirmation:
+    """Notifications' own message: it no longer needs the Reservation class."""
+    reservation_id: str
+    guest_email: str
+    room_number: str
+    check_in: date
+    check_out: date
 
 
 class NotificationSender(Protocol):
-    """What BookingService needs: "tell the guest". How the message travels is not its business."""
-
-    def send_confirmation(self, reservation: Reservation) -> None: ...
-
-
-class EmailNotificationSender:
-    """Simulated: counts the emails it would send and needs no network."""
-
-    def __init__(self) -> None:
-        self.sent = 0
-
-    def send_confirmation(self, reservation: Reservation) -> None:
-        self.sent += 1
-
-
-class SmsNotificationSender:
-    """Added in Step 7 without changing BookingService. Simulated, like the email sender."""
-
-    def __init__(self) -> None:
-        self.sent = 0
-
-    def send_confirmation(self, reservation: Reservation) -> None:
-        self.sent += 1
+    def send_confirmation(self, confirmation: Confirmation) -> None: ...
