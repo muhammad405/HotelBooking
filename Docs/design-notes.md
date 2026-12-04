@@ -79,3 +79,11 @@ Must stay the same:
 ## Broken on purpose
 
 Reservations qoidasi buzildi ("faqat ochiq kontraktlardan foydalanadi"): reservations/booking.py ga Notifications ning ichki EmailNotificationSender ini import qilish qatori qo'shilganda lint-imports "hotel_booking.reservations.booking -> hotel_booking.notifications.internal" deb xabar berdi (Contracts: 2 kept, 1 broken). Qatorni olib tashlagach hamma tekshiruv yana yashil bo'ldi.
+
+## Activity traces
+
+**Omar, R7, 13–15-noyabr** (Mayada R7 12–14 bor): birinchi romb: chiqish kuni joylashish kunidan keyinmi? Ha (15 > 13). Ikkinchi romb: biror Confirmed bron bilan umumiy tun bormi? Ha, 13-sana. So'rov "Unavailable · hech narsa saqlanmaydi" da tugaydi.
+
+**Nora, R7, 14–16-noyabr** (Mayada R7 12–14 bor): birinchi romb: chiqish kuni joylashish kunidan keyinmi? Ha (16 > 14). Ikkinchi romb: biror Confirmed bron bilan umumiy tun bormi? Yo'q, Mayaning tunlari 12- va 13-sana, Noraniki 14- va 15-sana. So'rov davom etadi: bron Confirmed sifatida saqlanadi, tasdiqlash xati yuboriladi va so'rov "Accepted + bron id si" (R102) bilan tugaydi.
+
+**Omar, R8, 15–15-noyabr:** birinchi romb: chiqish kuni joylashish kunidan keyinmi? Yo'q (15 > 15 emas). So'rov "InvalidDates · hech narsa saqlanmaydi" da tugaydi. Ikkinchi romb ko'rilmaydi.
