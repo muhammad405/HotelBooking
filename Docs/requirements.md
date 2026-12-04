@@ -18,8 +18,8 @@ More examples:
 - Maya R7 ni 12–14 ga bron qilgan. Omar R7 ni 13–15 ga so'raydi → Unavailable (13-sana tuni)
 - Maya R7 ni 12–14 ga bron qilgan. Nora R7 ni 14–16 ga so'raydi → Accepted (umumiy tun yo'q)
 - Maya R7 ni 12–14 ga bron qilgan. Omar R7 ni 12–14 ga so'raydi → Unavailable (12- va 13-sana tunlari)
-- R8 20–22 ga bron qilingan. Mehmon R8 ni 22–24 ga so'raydi → Accepted (umumiy tun yo'q)
-- R8 20–22 ga bron qilingan. Mehmon R8 ni 21–23 ga so'raydi → Unavailable (21-sana tuni)
+- R8 20–22 ga bron qilingan. Nora R8 ni 18–20 ga so'raydi → Accepted (umumiy tun yo'q: Nora 20-sanada chiqib ketadi)
+- R8 20–22 ga bron qilingan. Omar R8 ni 19–21 ga so'raydi → Unavailable (20-sana tuni)
 
 Proof: Omar books R7 13-15 Nov: Unavailable
 
