@@ -40,3 +40,9 @@ Must stay the same:
   Tasdiqlashni SMS orqali ham yuborish uchun biz ishlayotgan BookingService ni tahrirlashimiz kerak bo'lardi, uni yangi kod bilan kengaytirib bo'lmaydi.
 - Testda xat yuborilishini muvaffaqiyatsiz qilishning imkoni yo'q (D). Xat yuborilmay qolsa ham bron saqlanishini isbotlay olmaymiz.
 - Barcha klasslar bitta hotel_booking.py faylida turadi (S). Kodni topish qiyin va har bir o'zgarish shu bitta faylga tegadi.
+
+## Proof
+
+- Tests: 6 ta test o'tdi (6 ta yashil), hech bir test tanasi o'zgarmagan.
+- Demo: namoyish P03 dagi o'sha to'qqizta qatorni aynan bir xil chiqardi.
+- Race: poyga hamon ikki marta bron qildi (Confirmed reservations for R7 on 12-14 Nov: 2, "Double booking!"), chunki refaktoring xatti-harakatni emas, faqat tuzilmani o'zgartiradi. Xatoni P09 tuzatadi.
