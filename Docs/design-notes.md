@@ -87,3 +87,24 @@ Reservations qoidasi buzildi ("faqat ochiq kontraktlardan foydalanadi"): reserva
 **Nora, R7, 14–16-noyabr** (Mayada R7 12–14 bor): birinchi romb: chiqish kuni joylashish kunidan keyinmi? Ha (16 > 14). Ikkinchi romb: biror Confirmed bron bilan umumiy tun bormi? Yo'q, Mayaning tunlari 12- va 13-sana, Noraniki 14- va 15-sana. So'rov davom etadi: bron Confirmed sifatida saqlanadi, tasdiqlash xati yuboriladi va so'rov "Accepted + bron id si" (R102) bilan tugaydi.
 
 **Omar, R8, 15–15-noyabr:** birinchi romb: chiqish kuni joylashish kunidan keyinmi? Yo'q (15 > 15 emas). So'rov "InvalidDates · hech narsa saqlanmaydi" da tugaydi. Ikkinchi romb ko'rilmaydi.
+
+# P07 design notes
+
+## API decisions
+
+- Bo'sh xonalar tartibi: xona raqamining matn tartibida keladi (R10 R7 dan oldin), "after" ham matnni solishtiradi.
+- Mijoz qaysi kalitni solishtiradi: title ni. detail odamlar uchun gap va u o'zgarishi mumkin.
+- Xona turi belgilangan ro'yxat emas: u rooms jadvalidagi katalog ma'lumoti (Standard, Deluxe), shuning uchun yangi tur API ni o'zgartirmaydi.
+
+## API tests
+
+- Search: GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14 → 200 va R7 hamda R8 bilan aniq tana.
+- Book: Maya uchun R7 ga 12–14-noyabrga POST → 201 R101; Omar uchun R7 ga 13–15-noyabrga POST → 409 Unavailable.
+- Wrong dates: checkOut checkIn ga teng POST → 400 InvalidDates (application/problem+json).
+- Cancel: Maya uchun POST, keyin ikki marta DELETE /reservations/R101 → 204, keyin 404 NotFound.
+
+## After
+
+- Tests: 15 ta tekshiruv yashil (12 ta test va 3 ta arxitektura kontrakti).
+- API: yettita so'rovning hammasi kutilgan javobni berdi (Docs/api-check.md da ✓).
+- Restart: Maya R7 ni qayta bron qildi (R102), ilova qayta ishga tushirilgandan keyin qidiruvda faqat R8 bo'sh; reservations jadvalida R101 Cancelled va R102 Confirmed.
