@@ -120,3 +120,11 @@ Bron qilish va bekor qilish hech qachon keshni o'qimaydi: ular doim PostgreSQL n
 - Tests: 17 ta tekshiruv yashil (14 ta test va 3 ta arxitektura kontrakti).
 - Measurements: keshsiz 1000 ta qidiruv 2,000 ta so'rov (3.9 ms o'rtacha, p95 5.8 ms), kesh bilan 2 ta so'rov (1.3 ms o'rtacha, p95 2.2 ms).
 - Stale result: invalidatsiyadan oldin Maya bronidan keyin qidiruv R7 ni hamon bo'sh ko'rsatdi, Omar esa 409 oldi; invalidatsiyadan keyin uchinchi javob faqat R8.
+
+# P09 design notes
+
+## After
+
+- Tests: 19 ta tekshiruv yashil (16 ta test va 3 ta arxitektura kontrakti).
+- Race: tuzatishdan oldin bir paytdagi ikkita bron R7 ni ikki marta band qildi (bazada 2 ta Confirmed); cheklovdan keyin bitta nusxada ham, ikki nusxada ham bittasi 201, bittasi 409, bazada 1 ta Confirmed.
+- Direct INSERT: psql ga to'g'ridan-to'g'ri INSERT `reservations_no_overlap` cheklovi bilan rad etildi.

@@ -9,11 +9,16 @@ from hotel_booking.reservations.domain import DateRange, Guest, Reservation
 from hotel_booking.rooms import Room
 
 
+class OverlapRejected(Exception):
+    """A store refused to save a reservation because the room already has a confirmed one for these nights."""
+
+
 class ReservationStore(Protocol):
-    """What BookingService needs from storage. Today a list in memory; from P07 a database."""
+    """What BookingService needs from storage. Today a list in memory or PostgreSQL."""
 
     def count(self) -> int: ...
     def has_overlap(self, room: Room, stay: DateRange) -> bool: ...
+    def next_reservation_id(self) -> str: ...
     def save(self, reservation: Reservation) -> None: ...
     def find(self, reservation_id: str) -> Reservation | None: ...
     def count_confirmed(self, room: Room, stay: DateRange) -> int: ...
@@ -48,10 +53,16 @@ class BookingService:
         if self.store.has_overlap(room, stay):
             return BookingResult("Unavailable")
 
-        time.sleep(self.slow_step_seconds)  # 0 normally; the race demo makes this step slow
+        time.sleep(self.slow_step_seconds)  # 0 normally; the race tool makes this step slow
 
-        reservation = Reservation(f"R{101 + self.store.count()}", guest, room, stay)
-        self.store.save(reservation)
+        reservation = Reservation(self.store.next_reservation_id(), guest, room, stay)
+        try:
+            self.store.save(reservation)
+        except OverlapRejected:
+            # Another request saved an overlapping reservation after our check and before our save.
+            # The check was honest when it ran; it had simply stopped being true. The guest gets the
+            # same answer either way.
+            return BookingResult("Unavailable")
         try:
             # Notifications gets its own message: the five fields it needs, not the Reservation.
             self.notifications.send_confirmation(
