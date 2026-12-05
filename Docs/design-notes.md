@@ -108,3 +108,15 @@ Reservations qoidasi buzildi ("faqat ochiq kontraktlardan foydalanadi"): reserva
 - Tests: 15 ta tekshiruv yashil (12 ta test va 3 ta arxitektura kontrakti).
 - API: yettita so'rovning hammasi kutilgan javobni berdi (Docs/api-check.md da ✓).
 - Restart: Maya R7 ni qayta bron qildi (R102), ilova qayta ishga tushirilgandan keyin qidiruvda faqat R8 bo'sh; reservations jadvalida R101 Cancelled va R102 Confirmed.
+
+# P08 design notes
+
+## Cache rule
+
+Bron qilish va bekor qilish hech qachon keshni o'qimaydi: ular doim PostgreSQL ni (haqiqat manbai) o'qiydi. Kesh faqat bo'sh xonalar qidiruvi uchun; muvaffaqiyatli bron yoki bekor qilish uni faqat eskirgan deb belgilaydi (availability:version ni oshiradi).
+
+## After
+
+- Tests: 17 ta tekshiruv yashil (14 ta test va 3 ta arxitektura kontrakti).
+- Measurements: keshsiz 1000 ta qidiruv 2,000 ta so'rov (3.9 ms o'rtacha, p95 5.8 ms), kesh bilan 2 ta so'rov (1.3 ms o'rtacha, p95 2.2 ms).
+- Stale result: invalidatsiyadan oldin Maya bronidan keyin qidiruv R7 ni hamon bo'sh ko'rsatdi, Omar esa 409 oldi; invalidatsiyadan keyin uchinchi javob faqat R8.
