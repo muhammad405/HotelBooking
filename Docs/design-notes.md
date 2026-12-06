@@ -128,3 +128,32 @@ Bron qilish va bekor qilish hech qachon keshni o'qimaydi: ular doim PostgreSQL n
 - Tests: 19 ta tekshiruv yashil (16 ta test va 3 ta arxitektura kontrakti).
 - Race: tuzatishdan oldin bir paytdagi ikkita bron R7 ni ikki marta band qildi (bazada 2 ta Confirmed); cheklovdan keyin bitta nusxada ham, ikki nusxada ham bittasi 201, bittasi 409, bazada 1 ta Confirmed.
 - Direct INSERT: psql ga to'g'ridan-to'g'ri INSERT `reservations_no_overlap` cheklovi bilan rad etildi.
+
+# P10 design notes
+
+## Concurrency model choice
+
+- Actor: har bir xonaga pochta qutisi bron qoidasini ham ketma-ketlashtirardi va uni ma'lumotlar bazasidan chiqarardi, ADR-003 esa aynan shunga qarshi qaror qilgan.
+- Reactive pipeline: bizda faqat bitta bosqich bor, ko'p bosqichli back-pressure bizga kerak emas.
+- Fork-join: email bronning qismi emas va uni hech kim kutmaydi, shuning uchun bo'lib-kutadigan shakl noto'g'ri.
+- Structured concurrency: u so'rov egalik qiladigan ish uchun, email esa so'rovdan uzoqroq yashashi kerak.
+- Software transactional memory: birlashtiradigan umumiy xotira holati yo'q, yagona umumiy narsa (navbat) allaqachon xavfsiz.
+- Tanlangan: chegaralangan xotiradagi navbat va bitta ishchi, chunki bu fire-and-forget bitta bosqich uchun chegarasi bor eng sodda narsa.
+- Hali qila olmaydigani: jarayon o'lsa (kill -9) navbatdagi vazifalar yo'qoladi va hech narsa buni yozmaydi; buni P17 dagi transactional outbox tuzatadi.
+
+## After
+
+- Tests: 22 ta tekshiruv yashil (19 ta test va 3 ta arxitektura kontrakti).
+- Booking: bir soniyalik email bilan bitta bron 33 ms da javob berdi; navbatsiz 30 ta bron 30.6 soniya oldi.
+- Queue: chegaralangan navbat 30 ta portlashda 19 ta emailni sanab rad etdi, hamma 30 ta bron muvaffaqiyatli; to'xtatishda navbat bo'shatildi.
+
+# P11 design notes
+
+- Step 1 test: bir xil `Idempotency-Key: k-7f3a` bilan Mayaning broni ikki marta yuboriladi, ikkala javob 201 va bir xil tana, hamda bazada aynan 1 ta bron bo'lishi kutiladi. P10 ilovasi sarlavhani e'tiborsiz qoldiradi, shuning uchun ikkinchi so'rov 409 Unavailable oladi: P09 qoidasi R7 ni Mayaning o'zi band qilganini ko'radi. AssertionError: 201 != 409
+- Dublikat kalit xatosi (SQLSTATE 23505) endi "bu so'rov avval ko'rilgan" degani: bron qilinmaydi, kalit ostida saqlangan bron o'qiladi va aynan o'sha javob 201 bilan qaytariladi (xesh mos kelmasa 422 IdempotencyKeyReused).
+
+## After
+
+- Tests: 26 ta tekshiruv yashil (23 ta test va 3 ta arxitektura kontrakti).
+- Retry: bir xil kalitli ikkinchi so'rov bayt-bayt bir xil 201 oldi, bazada 1 ta bron; boshqa xona bilan o'sha kalit 422 oldi; ikki xil kalit ikki bron yaratdi; sarlavhasiz so'rov P10 dagidek ishladi.
+- Concurrent: bir paytdagi ikki bir xil so'rovdan ikkinchisi birinchisini 0.7 s kutdi va o'sha javobni oldi; bazada 1 ta bron va 1 ta kalit.

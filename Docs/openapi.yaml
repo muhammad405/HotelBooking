@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.1.0
+  version: 1.3.0
   description: Search free rooms, book a room and cancel a reservation.
 servers:
   - url: http://localhost:5080
@@ -49,6 +49,13 @@ paths:
     post:
       operationId: reserve
       summary: Book a room for a stay
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string }
+          example: k-7f3a
+          description: Made by the client once per booking intention and sent unchanged on every attempt. A repeat with the same key and the same body answers the first 201 again and books nothing; without the header the endpoint behaves as before.
       requestBody:
         required: true
         content:
@@ -68,6 +75,9 @@ paths:
         "409":
           $ref: "#/components/responses/Problem"
           description: Unavailable when the room is booked for at least one night of the stay.
+        "422":
+          $ref: "#/components/responses/Problem"
+          description: IdempotencyKeyReused when the Idempotency-Key was already used for a different request.
   /reservations/{id}:
     delete:
       operationId: cancel
@@ -139,7 +149,7 @@ components:
       properties:
         title:
           type: string
-          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound]
+          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, IdempotencyKeyReused]
           description: The error's name. Clients compare this value; detail is for people.
         status: { type: integer }
         detail: { type: string }
@@ -151,6 +161,10 @@ components:
         databaseQueries: { type: integer, minimum: 0, description: Questions the reservation store sent to PostgreSQL. }
         cacheHits: { type: integer, minimum: 0, description: Searches answered from a copy in Redis. }
         cacheMisses: { type: integer, minimum: 0, description: Searches that found no copy and asked PostgreSQL. }
+        notificationsAccepted: { type: integer, description: Confirmation emails the queue took. }
+        notificationsRejected: { type: integer, description: Confirmation emails refused because the queue was full. The booking still succeeded. }
+        notificationsCompleted: { type: integer, description: Confirmation emails the worker has finished sending. }
+        notificationsQueued: { type: integer, description: Confirmation emails waiting right now. }
   responses:
     Problem:
       description: What went wrong, as problem details (RFC 9457).

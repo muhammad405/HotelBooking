@@ -1,5 +1,5 @@
 # main.py
-"""P09 - Hotel booking: the P08 app with the booking rule protected by PostgreSQL.
+"""P11 - Hotel booking: the P10 app with a booking that can be retried safely (Idempotency-Key).
 
   python main.py             the HTTP API on http://localhost:5080 (HOTEL_PORT changes the port)
   python main.py --demo      the P06 demo, on a list in memory
@@ -14,19 +14,20 @@ import os
 import sys
 import threading
 import time
-from contextlib import contextmanager
 from datetime import date
+from typing import Callable
 
 import uvicorn
+from fastapi.responses import Response
 from redis import Redis
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
-from hotel_booking.notifications.internal import EmailNotificationSender
-from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
-from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
+from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
+from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, IdempotencyStore
+from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresIdempotencyStore, PostgresReservationStore
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
 
@@ -93,7 +94,14 @@ def run_api() -> None:
     # (HOTEL_DB_PORT and HOTEL_REDIS_PORT only if 5432 or 6379 is taken).
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
     rooms = PostgresRoomCatalog(engine).all()
-    email = EmailNotificationSender()
+    # P10: the mail server is slow, and the booking no longer waits for it. HOTEL_EMAIL_SECONDS
+    # makes the sender as slow as a real one; the queue is what keeps that out of the request.
+    email = EmailNotificationSender(send_seconds=float(os.getenv("HOTEL_EMAIL_SECONDS", "0")))
+    notifications = QueuedNotificationSender(
+        email,
+        capacity=int(os.getenv("HOTEL_QUEUE_CAPACITY", "10")),
+        workers=int(os.getenv("HOTEL_WORKERS", "1")),
+    )
     stats = Stats()
     redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
@@ -101,18 +109,35 @@ def run_api() -> None:
     # Step 1 widens the gap between the check and the save, so the race happens every run.
     slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))
 
-    @contextmanager
-    def unit_of_work():
-        # One request: a fresh store over its own session, counted for GET /stats; save what changed at the end.
+    def unit_of_work(work: Callable[[BookingService, IdempotencyStore], Response]) -> Response:
+        # One request: a fresh store over its own session, counted for GET /stats; save what changed
+        # at the end. P11 makes it one transaction, shared by the reservations and the idempotency
+        # keys, and commits only when the request succeeded - so a refused booking leaves no key
+        # behind, and a crash midway leaves neither the key nor the booking.
+        # If work raises, closing the session rolls the transaction back.
         with Session(engine) as session:
+            transaction = session.begin()
             store = PostgresReservationStore(session, rooms)
-            yield BookingService(rooms, CountingReservationStore(store, stats), email, slow_step_seconds=slow_step)
+            keys = PostgresIdempotencyStore(session)
+            answer = work(BookingService(rooms, CountingReservationStore(store, stats), notifications,
+                                         slow_step_seconds=slow_step), keys)
             store.save_changes()
+            if 200 <= answer.status_code < 300:
+                transaction.commit()
+            else:
+                transaction.rollback()
+            return answer
 
-    # Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.
-    uvicorn.run(create_app(rooms, unit_of_work, stats, cache),
-                host="localhost", port=int(os.getenv("HOTEL_PORT", "5080")))
-
+    # Step 4 of P09 starts a second instance with HOTEL_PORT=5081, against the same database.
+    try:
+        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, notifications.counts),
+                    host="localhost", port=int(os.getenv("HOTEL_PORT", "5080")))
+    finally:
+        # P10 Step 6: drain the queue before the worker stops, so a polite shutdown owes nobody
+        # an email. Nothing here helps with kill -9: see docs/queue-trace.md.
+        print("Draining the notification queue...")
+        notifications.close(drain=True)
+        print(f"Notification worker stopped. {notifications.counts()}")
 
 if __name__ == "__main__":
     if "--race" in sys.argv:
