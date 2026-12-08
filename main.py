@@ -128,7 +128,15 @@ def run_api() -> None:
     hotel_commits = create_engine(engine.url, pool_size=2, max_overflow=0, pool_pre_ping=True)
     payments_commits = create_engine(payments_url, pool_size=2, max_overflow=0, pool_pre_ping=True,
                                      connect_args={"connect_timeout": 2})
-    coordinator = TwoPhaseCommit(PostgresDecisionLog(hotel_commits))
+
+    def between_phases(transaction: str) -> None:
+        # Step 5: die after the decision is written and before anybody is told, the way a crash does.
+        if os.getenv("HOTEL_CRASH_BETWEEN_PHASES") == "1":
+            print(f"HOTEL_CRASH_BETWEEN_PHASES: booking-{transaction} and payment-{transaction} are prepared "
+                  "and the decision is written; stopping before either database is told.", flush=True)
+            os._exit(1)
+
+    coordinator = TwoPhaseCommit(PostgresDecisionLog(hotel_commits), between_phases)
 
     def unit_of_work(work: Callable[[BookingService, IdempotencyStore], Response]) -> Response:
         # One request: a fresh store over its own session, counted for GET /stats; save what changed
