@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 from fastapi.testclient import TestClient
 
@@ -15,6 +16,7 @@ from hotel_booking.api_reads import ReadAnswer, ReadFrom, ReadYourWrites
 from hotel_booking.api_retry import with_backoff
 from hotel_booking.api_cache import AvailabilityCache
 from hotel_booking.notifications import Confirmation
+from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService
 from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryIdempotencyStore, InMemoryReservationStore
@@ -57,24 +59,25 @@ class InMemoryKeyValueStore:
         self._values[key] = str(int(self._values.get(key, "0")) + 1)
 
 
-def new_app(slow_step_seconds: float = 0, replica_is_behind: bool = False, clock=None):
+def new_app(slow_step_seconds: float = 0, replica_is_behind: bool = False, clock=None, payments=None):
     """One app with a primary store and a replica store for read-routing tests."""
     store = InMemoryReservationStore()
     replica_store = InMemoryReservationStore() if replica_is_behind else store
     keys = InMemoryIdempotencyStore()
     stats = Stats()
     rooms = [R7, R8]
+    payments = payments or InMemoryPaymentService(STARTING_BALANCES)
 
     def unit_of_work(work):
         return work(BookingService(
-            rooms, CountingReservationStore(store, stats), EmailNotificationSender(),
+            rooms, CountingReservationStore(store, stats), payments, EmailNotificationSender(),
             slow_step_seconds=slow_step_seconds
         ), keys)
 
     def read_unit_of_work(read_from, work):
         selected_store = store if read_from is ReadFrom.PRIMARY else replica_store
         answer = work(BookingService(
-            rooms, CountingReservationStore(selected_store, stats),
+            rooms, CountingReservationStore(selected_store, stats), payments,
             EmailNotificationSender()
         ), keys)
         return ReadAnswer(answer, read_from)
@@ -376,6 +379,28 @@ class SafeRetryTests(unittest.TestCase):
 
         self.assertEqual(3, attempts, "ends at 300, 700, 1200; at 1200 the 400 ms wait would pass 1000 ms")
         self.assertEqual(300, slept, "100 + 200, and then it stopped")
+
+
+class DepositTests(unittest.TestCase):
+    """P12b: a booking takes 120 EUR a night from the guest's account, or is not made."""
+    def test_a_booking_takes_the_deposit(self) -> None:
+        payments = InMemoryPaymentService(STARTING_BALANCES)
+        client = TestClient(new_app(payments=payments)[0])
+        booked = client.post("/reservations", json=MAYA)  # R7, 12-14 November: two nights
+        self.assertEqual(201, booked.status_code)
+        self.assertEqual({"R101": Decimal(240)}, payments.taken)
+        self.assertEqual(Decimal(260), payments.balances["maya@example.com"], "500 - 240")
+
+    def test_a_declined_deposit_books_nothing(self) -> None:
+        payments = InMemoryPaymentService(STARTING_BALANCES)
+        app, store = new_app(payments=payments)
+        client = TestClient(app)
+        # Ali has 100 EUR in his account; two nights cost 240.
+        refused = client.post("/reservations", json=dict(MAYA, guestName="Ali", guestEmail="ali@example.com"))
+        self.assertEqual(402, refused.status_code)
+        self.assertEqual("DepositDeclined", refused.json()["title"])
+        self.assertEqual(0, store.count(), "no booking was saved")
+        self.assertEqual(Decimal(100), payments.balances["ali@example.com"], "and no money was taken")
 
 
 if __name__ == "__main__":
