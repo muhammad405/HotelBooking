@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.3.0
+  version: 1.4.0
   description: Search free rooms, book a room and cancel a reservation.
 servers:
   - url: http://localhost:5080
@@ -31,7 +31,11 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: The free rooms, in text order of the room number (R10 comes before R7).
+          description: The free rooms, in text order of the room number (R10 comes before R7). Database-backed responses include Hotel-Read-From; Redis cache hits do not include that header.
+          headers:
+            Hotel-Read-From:
+              description: Database used for this read. Absent when the response came directly from the Redis search cache.
+              schema: { type: string, enum: [primary, replica] }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Availability" }
@@ -64,7 +68,11 @@ paths:
             example: { guestName: Maya, guestEmail: maya@example.com, room: R7, checkIn: "2026-11-12", checkOut: "2026-11-14" }
       responses:
         "201":
-          description: Booked. The id names the new reservation.
+          description: Booked. The id names the new reservation. The response sets the hotel-wrote-at cookie so this client can read its own write from the primary for a short period.
+          headers:
+            Set-Cookie:
+              description: hotel-wrote-at contains the write time as Unix milliseconds. Path=/, HttpOnly, SameSite=Lax. Max-Age is controlled by HOTEL_READ_YOUR_WRITES_SECONDS (default 5 seconds).
+              schema: { type: string }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Reservation" }
@@ -79,6 +87,35 @@ paths:
           $ref: "#/components/responses/Problem"
           description: IdempotencyKeyReused when the Idempotency-Key was already used for a different request.
   /reservations/{id}:
+    get:
+      operationId: findReservation
+      summary: Read a reservation
+      description: Reads from the primary while this client has a valid hotel-wrote-at cookie from a recent successful write; otherwise reads from the replica. If the replica is unavailable, the read falls back to the primary.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          example: R101
+      responses:
+        "200":
+          description: Reservation found.
+          headers:
+            Hotel-Read-From:
+              description: Database used for this read.
+              schema: { type: string, enum: [primary, replica] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Reservation" }
+        "404":
+          description: NotFound when there is no confirmed reservation with this id.
+          headers:
+            Hotel-Read-From:
+              description: Database used for this read.
+              schema: { type: string, enum: [primary, replica] }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
     delete:
       operationId: cancel
       summary: Cancel a confirmed reservation
@@ -90,7 +127,11 @@ paths:
           example: R101
       responses:
         "204":
-          description: Cancelled. The nights are free again.
+          description: Cancelled. The nights are free again. The response sets the hotel-wrote-at cookie so this client reads its own change from the primary for a short period.
+          headers:
+            Set-Cookie:
+              description: hotel-wrote-at contains the write time as Unix milliseconds. Path=/, HttpOnly, SameSite=Lax. Max-Age is controlled by HOTEL_READ_YOUR_WRITES_SECONDS (default 5 seconds).
+              schema: { type: string }
         "404":
           $ref: "#/components/responses/Problem"
           description: NotFound when there is no confirmed reservation with this id.

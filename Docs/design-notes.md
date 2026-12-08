@@ -157,3 +157,51 @@ Bron qilish va bekor qilish hech qachon keshni o'qimaydi: ular doim PostgreSQL n
 - Tests: 26 ta tekshiruv yashil (23 ta test va 3 ta arxitektura kontrakti).
 - Retry: bir xil kalitli ikkinchi so'rov bayt-bayt bir xil 201 oldi, bazada 1 ta bron; boshqa xona bilan o'sha kalit 422 oldi; ikki xil kalit ikki bron yaratdi; sarlavhasiz so'rov P10 dagidek ishladi.
 - Concurrent: bir paytdagi ikki bir xil so'rovdan ikkinchisi birinchisini 0.7 s kutdi va o'sha javobni oldi; bazada 1 ta bron va 1 ta kalit.
+
+# P12 design notes
+
+## Asynchronous replication and stale reads
+
+Reads are routed to the PostgreSQL replica, while writes remain on the primary database. The GET /reservations/{id} endpoint returns the database source in the Hotel-Read-From response header.
+
+## Stale-read demonstration
+
+Omar's reservation R102 (room R8, 2026-11-15 to 2026-11-16) was successfully created on the primary and returned 201 Created.
+
+While WAL replay was paused on the replica, GET /reservations/R102 returned 404 NotFound with Hotel-Read-From: replica. The booking existed on the primary but had not yet been replayed on the replica.
+
+After WAL replay resumed, the same GET request returned 200 OK with the reservation details and Hotel-Read-From: replica.
+
+This demonstrates a stale read caused by asynchronous replication. The 404 did not mean the booking was missing from the primary; it meant the replica was temporarily behind.
+
+## Step 3 test status
+
+The read-back test passed. The test that expects a guest to see their own booking while the replica is behind still fails with 404. This is intentional at this stage and will be addressed by the Read Your Writes behavior in Step 4.
+
+# P12 Step 4 design notes
+
+## Read Your Writes
+
+After a successful booking (201) or cancellation (204), the API sets the
+`hotel-wrote-at` cookie. Its value is the write timestamp in Unix milliseconds.
+The cookie uses Path=/, HttpOnly, SameSite=Lax, and a Max-Age controlled by
+`HOTEL_READ_YOUR_WRITES_SECONDS` (default 5 seconds).
+
+For the lifetime of that window, requests carrying a valid cookie are routed
+to the primary database. Other reads use the asynchronous replica. If the
+replica is unavailable, reads fall back to the primary. Booking and cancellation
+transactions always use the primary.
+
+The availability search checks Redis first. A cache hit is returned directly
+without a `Hotel-Read-From` header. On a cache miss, the database read is routed
+according to the Read Your Writes decision and the response identifies its
+source with `Hotel-Read-From: primary` or `Hotel-Read-From: replica`.
+
+The cookie is only set after a successful write. Failed booking or cancellation
+requests do not create a Read Your Writes cookie.
+
+## Step 4 test status
+
+All 27 unit and API tests pass, including a guest reading their own booking
+while the replica is behind, another guest receiving a replica read, and the
+five-second routing window expiring.

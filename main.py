@@ -21,9 +21,11 @@ import uvicorn
 from fastapi.responses import Response
 from redis import Redis
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
+from hotel_booking.api_reads import ReadAnswer, ReadFrom
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, IdempotencyStore
@@ -93,6 +95,9 @@ def run_api() -> None:
     # The wiring for the web app: PostgreSQL and Redis from docker-compose.yml
     # (HOTEL_DB_PORT and HOTEL_REDIS_PORT only if 5432 or 6379 is taken).
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
+    replica_engine = create_engine(
+        f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_REPLICA_PORT', '5433')}/hotel"
+    )
     rooms = PostgresRoomCatalog(engine).all()
     # P10: the mail server is slow, and the booking no longer waits for it. HOTEL_EMAIL_SECONDS
     # makes the sender as slow as a real one; the queue is what keeps that out of the request.
@@ -128,9 +133,28 @@ def run_api() -> None:
                 transaction.rollback()
             return answer
 
+    def run_read(engine_to_use, work):
+        with Session(engine_to_use) as session:
+            store = PostgresReservationStore(session, rooms)
+            keys = PostgresIdempotencyStore(session)
+            service = BookingService(
+                rooms, CountingReservationStore(store, stats), notifications
+            )
+            return work(service, keys)
+
+    def read_unit_of_work(read_from, work):
+        if read_from is ReadFrom.PRIMARY:
+            return ReadAnswer(run_read(engine, work), ReadFrom.PRIMARY)
+        try:
+            return ReadAnswer(run_read(replica_engine, work), ReadFrom.REPLICA)
+        except OperationalError:
+            # Replica is unavailable: answer the read from the primary instead.
+            return ReadAnswer(run_read(engine, work), ReadFrom.PRIMARY)
+
     # Step 4 of P09 starts a second instance with HOTEL_PORT=5081, against the same database.
     try:
-        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, notifications.counts),
+        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, notifications.counts,
+                               read_unit_of_work),
                     host="localhost", port=int(os.getenv("HOTEL_PORT", "5080")))
     finally:
         # P10 Step 6: drain the queue before the worker stops, so a polite shutdown owes nobody

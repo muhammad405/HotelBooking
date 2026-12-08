@@ -1,21 +1,51 @@
-# The hotel booking app's database and cache. Start: docker compose up -d   Stop: docker compose down
 services:
   db:
     image: postgres:18
+    command: postgres -c hba_file=/etc/postgresql/pg_hba.conf -c max_slot_wal_keep_size=1GB
     environment:
       POSTGRES_DB: hotel
       POSTGRES_USER: hotel
-      POSTGRES_PASSWORD: hotel       # for your laptop only
+      POSTGRES_PASSWORD: hotel
     ports:
       - "5432:5432"
     volumes:
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro   # runs once, on the first start
-      - hotel-data:/var/lib/postgresql                          # the data survives a restart
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - hotel-data:/var/lib/postgresql
+
+  replica:
+    image: postgres:18
+    user: postgres
+    environment:
+      PGPASSWORD: hotel
+    command:
+      - bash
+      - -c
+      - |
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          until pg_basebackup -h db -U hotel -D "$$PGDATA" -R -X stream -S replica --checkpoint=fast; do
+            echo "waiting for db..."
+            rm -rf "$$PGDATA"
+            sleep 1
+          done
+        fi
+        exec postgres
+    ports:
+      - "5433:5432"
+    depends_on:
+      - db
+    healthcheck:
+      test: pg_isready -U hotel -d hotel
+      interval: 1s
+      retries: 120
+    volumes:
+      - replica-data:/var/lib/postgresql
 
   cache:
     image: redis:8
     ports:
-      - "6379:6379"                  # P08: copies of search answers, nothing that must survive
+      - "6379:6379"
 
 volumes:
   hotel-data:
+  replica-data:

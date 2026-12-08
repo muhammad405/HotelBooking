@@ -8,17 +8,19 @@ which store the endpoints use, through unit_of_work.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import threading
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import Body, FastAPI, Header
+from fastapi import Body, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from hotel_booking.api_cache import AvailabilityCache
+from hotel_booking.api_reads import ReadAnswer, ReadFrom, ReadYourWrites
 from hotel_booking.notifications import NotificationCounts
 from hotel_booking.reservations import (BookingResult, BookingService, DateRange, Guest, IdempotencyStore, Reservation,
                                         ReservationStore)
@@ -29,6 +31,7 @@ from hotel_booking.rooms import Room
 # only when the answer is a 2xx (P11): a refused booking leaves no key behind.
 Work = Callable[[BookingService, IdempotencyStore], Response]
 UnitOfWork = Callable[[Work], Response]
+ReadUnitOfWork = Callable[[ReadFrom, Work], ReadAnswer]
 
 FIELDS = ("guestName", "guestEmail", "room", "checkIn", "checkOut")
 BODY_DETAIL = "The body must be JSON with guestName, guestEmail, room, checkIn and checkOut."
@@ -116,9 +119,22 @@ def to_http(result: BookingResult) -> JSONResponse:
 
 
 def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache,
-               notification_counts: Callable[[], NotificationCounts] | None = None) -> FastAPI:
+               notification_counts: Callable[[], NotificationCounts] | None = None,
+               read_unit_of_work: ReadUnitOfWork | None = None,
+               read_your_writes: ReadYourWrites | None = None) -> FastAPI:
     # Docs/openapi.yaml is the contract, so FastAPI must not publish one of its own.
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+
+    own_writes = read_your_writes or ReadYourWrites(
+        lambda: datetime.now(timezone.utc),
+        timedelta(seconds=float(os.getenv("HOTEL_READ_YOUR_WRITES_SECONDS", "5"))),
+    )
+
+    def read(request: Request, work: Work) -> ReadAnswer:
+        read_from = own_writes.choose(request)
+        if read_unit_of_work is None:
+            return ReadAnswer(unit_of_work(work), ReadFrom.PRIMARY)
+        return read_unit_of_work(read_from, work)
 
     @app.exception_handler(RequestValidationError)
     def not_json(request, error) -> JSONResponse:
@@ -139,7 +155,7 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         return JSONResponse(body)
 
     @app.get("/rooms/availability")
-    def find_free_rooms(checkIn: str = "", checkOut: str = "", limit: str = "20", after: str = "") -> Response:
+    def find_free_rooms(request: Request, checkIn: str = "", checkOut: str = "", limit: str = "20", after: str = "") -> Response:
         check_in, check_out = parse_date(checkIn), parse_date(checkOut)
         if check_in is None or check_out is None:
             return problem(400, "InvalidDates", DATE_DETAIL)
@@ -175,7 +191,9 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
             cache.set(key, ",".join(sorted(room.number for room in free)))
             return page_of(free)
 
-        return unit_of_work(search)
+        answer = read(request, search)
+        answer.result.headers["Hotel-Read-From"] = answer.read_from.value
+        return answer.result
 
     @app.post("/reservations")
     def reserve(body: Any = Body(None),
@@ -219,10 +237,32 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         answer = unit_of_work(book)
         if answer.status_code == 201:
             cache.invalidate()  # after the unit of work: the booking is saved in PostgreSQL
+            own_writes.remember(answer)
         return answer
 
+    @app.get("/reservations/{reservation_id}")
+    def find_reservation(reservation_id: str, request: Request) -> Response:
+        def lookup(service: BookingService, keys: IdempotencyStore) -> Response:
+            reservation = service.find_reservation(reservation_id)
+            if reservation is None:
+                return problem(404, "NotFound",
+                              f"There is no reservation {reservation_id}.")
+            return JSONResponse({
+                "id": reservation.id,
+                "status": reservation.status.value,
+                "guestName": reservation.guest.name,
+                "guestEmail": reservation.guest.email,
+                "room": reservation.room.number,
+                "checkIn": reservation.stay.check_in.isoformat(),
+                "checkOut": reservation.stay.check_out.isoformat(),
+            })
+
+        answer = read(request, lookup)
+        answer.result.headers["Hotel-Read-From"] = answer.read_from.value
+        return answer.result
+
     @app.delete("/reservations/{reservation_id}")
-    def cancel(reservation_id: str) -> Response:
+    def cancel(reservation_id: str, request: Request) -> Response:
         def work(service: BookingService, keys: IdempotencyStore) -> Response:
             if not service.cancel(reservation_id):
                 return problem(404, "NotFound", f"There is no confirmed reservation {reservation_id}.")
@@ -231,6 +271,7 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         answer = unit_of_work(work)
         if answer.status_code == 204:
             cache.invalidate()  # after the unit of work: the cancel is saved in PostgreSQL
+            own_writes.remember(answer)
         return answer
 
     return app

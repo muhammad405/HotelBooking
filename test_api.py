@@ -6,11 +6,12 @@ Run them with the other tests from the hotel-booking folder:  python -m unittest
 import threading
 import time
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
+from hotel_booking.api_reads import ReadAnswer, ReadFrom, ReadYourWrites
 from hotel_booking.api_retry import with_backoff
 from hotel_booking.api_cache import AvailabilityCache
 from hotel_booking.notifications import Confirmation
@@ -29,6 +30,17 @@ BOTH_FREE = ('{"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number"
 ONLY_R8 = '{"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R8","type":"Deluxe"}],"next":null}'
 
 
+class TestClock:
+    def __init__(self) -> None:
+        self.current = datetime(2026, 11, 12, 9, 0, tzinfo=timezone.utc)
+
+    def __call__(self) -> datetime:
+        return self.current
+
+    def advance(self, seconds: float) -> None:
+        self.current += timedelta(seconds=seconds)
+
+
 class InMemoryKeyValueStore:
     """Redis's three commands on a dictionary. The tests run in a second, so the 30 s TTL never ends."""
 
@@ -45,19 +57,36 @@ class InMemoryKeyValueStore:
         self._values[key] = str(int(self._values.get(key, "0")) + 1)
 
 
-def new_app(slow_step_seconds: float = 0):
-    """One app over one list store, so a test can look at the store afterwards."""
+def new_app(slow_step_seconds: float = 0, replica_is_behind: bool = False, clock=None):
+    """One app with a primary store and a replica store for read-routing tests."""
     store = InMemoryReservationStore()
-    keys = InMemoryIdempotencyStore()  # one store for the whole test, as one table serves a whole run
+    replica_store = InMemoryReservationStore() if replica_is_behind else store
+    keys = InMemoryIdempotencyStore()
     stats = Stats()
     rooms = [R7, R8]
 
     def unit_of_work(work):
-        # A list in memory has nothing to save at the end of a request, and nothing to roll back.
-        return work(BookingService(rooms, CountingReservationStore(store, stats), EmailNotificationSender(),
-                                   slow_step_seconds=slow_step_seconds), keys)
+        return work(BookingService(
+            rooms, CountingReservationStore(store, stats), EmailNotificationSender(),
+            slow_step_seconds=slow_step_seconds
+        ), keys)
 
-    app = create_app(rooms, unit_of_work, stats, AvailabilityCache(InMemoryKeyValueStore()))
+    def read_unit_of_work(read_from, work):
+        selected_store = store if read_from is ReadFrom.PRIMARY else replica_store
+        answer = work(BookingService(
+            rooms, CountingReservationStore(selected_store, stats),
+            EmailNotificationSender()
+        ), keys)
+        return ReadAnswer(answer, read_from)
+
+    app = create_app(
+        rooms, unit_of_work, stats, AvailabilityCache(InMemoryKeyValueStore()),
+        read_unit_of_work=read_unit_of_work,
+        read_your_writes=ReadYourWrites(
+            clock or (lambda: datetime.now(timezone.utc)),
+            timedelta(seconds=5),
+        ),
+    )
     return app, store
 
 
@@ -66,6 +95,79 @@ def new_client() -> TestClient:
     return TestClient(new_app()[0])
 
 class ApiTests(unittest.TestCase):
+    def test_a_booking_can_be_read_back(self):
+        client = new_client()
+        booked = client.post("/reservations", json=MAYA)
+        self.assertEqual(201, booked.status_code)
+
+        response = client.get("/reservations/R101")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("primary", response.headers["Hotel-Read-From"])
+        self.assertEqual({
+            "id": "R101",
+            "status": "Confirmed",
+            "guestName": "Maya",
+            "guestEmail": "maya@example.com",
+            "room": "R7",
+            "checkIn": "2026-11-12",
+            "checkOut": "2026-11-14",
+        }, response.json())
+
+        missing = client.get("/reservations/R999")
+        self.assertEqual(404, missing.status_code)
+        self.assertEqual("NotFound", missing.json()["title"])
+        self.assertEqual("primary", missing.headers["Hotel-Read-From"])
+
+    def test_a_guest_sees_her_own_booking_while_the_replica_is_behind(self):
+        app, _ = new_app(replica_is_behind=True)
+        client = TestClient(app)
+
+        booked = client.post("/reservations", json=MAYA)
+        self.assertEqual(201, booked.status_code)
+
+        read = client.get("/reservations/R101")
+        self.assertEqual(200, read.status_code)
+        self.assertEqual("primary", read.headers["Hotel-Read-From"])
+
+    def test_someone_who_has_not_written_reads_the_replica(self):
+        app, _ = new_app(replica_is_behind=True)
+        client = TestClient(app)
+
+        booked = client.post("/reservations", json=MAYA)
+        self.assertEqual(201, booked.status_code)
+        cookie = booked.headers["set-cookie"].split(";", 1)[0]
+
+        client.cookies.clear()
+        read = client.get("/reservations/R101", headers={"Cookie": cookie})
+        self.assertEqual(200, read.status_code)
+        self.assertEqual("primary", read.headers["Hotel-Read-From"])
+
+        # A different client, without the write cookie, still sees the stale replica.
+        stranger = TestClient(app)
+        stranger_read = stranger.get("/reservations/R101")
+        self.assertEqual(404, stranger_read.status_code)
+        self.assertEqual("replica", stranger_read.headers["Hotel-Read-From"])
+
+    def test_her_reads_go_back_to_the_replica_when_the_window_ends(self):
+        clock = TestClock()
+        app, _ = new_app(replica_is_behind=True, clock=clock)
+        client = TestClient(app)
+
+        booked = client.post("/reservations", json=MAYA)
+        self.assertEqual(201, booked.status_code)
+        cookie = booked.headers["set-cookie"].split(";", 1)[0]
+        client.cookies.clear()
+
+        clock.advance(4.9)
+        recent = client.get("/reservations/R101", headers={"Cookie": cookie})
+        self.assertEqual(200, recent.status_code)
+        self.assertEqual("primary", recent.headers["Hotel-Read-From"])
+
+        clock.advance(0.2)
+        expired_window = client.get("/reservations/R101", headers={"Cookie": cookie})
+        self.assertEqual(404, expired_window.status_code)
+        self.assertEqual("replica", expired_window.headers["Hotel-Read-From"])
+
     def test_search_answers_200_with_the_free_rooms(self):
         response = new_client().get(SEARCH)
         self.assertEqual(200, response.status_code)
