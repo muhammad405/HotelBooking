@@ -205,3 +205,5 @@ requests do not create a Read Your Writes cookie.
 All 27 unit and API tests pass, including a guest reading their own booking
 while the replica is behind, another guest receiving a replica read, and the
 five-second routing window expiring.
+
+# P12c design notes
