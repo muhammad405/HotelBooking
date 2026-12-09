@@ -20,6 +20,8 @@ from typing import Callable
 import uvicorn
 from fastapi.responses import Response
 from redis import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -28,7 +30,12 @@ from hotel_booking.api import CountingReservationStore, Stats, create_app, probl
 from hotel_booking.api_commit import Outcome, PostgresDecisionLog, PostgresParticipant, TwoPhaseCommit
 from hotel_booking.api_reads import ReadAnswer, ReadFrom
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
-from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
+from hotel_booking.notifications import NotificationCounts
+from hotel_booking.notifications.broker import RedisStreamBroker
+from hotel_booking.notifications.email_service import EmailService
+from hotel_booking.notifications.internal import EmailNotificationSender
+from hotel_booking.notifications.outbox import OutboxNotificationSender
+from hotel_booking.notifications.relay import OutboxRelay
 from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService, PostgresPaymentService
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, IdempotencyStore
 from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresIdempotencyStore, PostgresReservationStore
@@ -102,14 +109,9 @@ def run_api() -> None:
         f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_REPLICA_PORT', '5433')}/hotel"
     )
     rooms = PostgresRoomCatalog(engine).all()
-    # P10: the mail server is slow, and the booking no longer waits for it. HOTEL_EMAIL_SECONDS
-    # makes the sender as slow as a real one; the queue is what keeps that out of the request.
+    # P10: the mail server is slow. HOTEL_EMAIL_SECONDS makes the sender as slow as a real one.
+    # P12c: it is no longer behind a queue in memory: the email service below calls it, one note at a time.
     email = EmailNotificationSender(send_seconds=float(os.getenv("HOTEL_EMAIL_SECONDS", "0")))
-    notifications = QueuedNotificationSender(
-        email,
-        capacity=int(os.getenv("HOTEL_QUEUE_CAPACITY", "10")),
-        workers=int(os.getenv("HOTEL_WORKERS", "1")),
-    )
     stats = Stats()
     redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
@@ -138,6 +140,28 @@ def run_api() -> None:
 
     coordinator = TwoPhaseCommit(PostgresDecisionLog(hotel_commits), between_phases)
 
+    # P12c Step 2: the relay and the email service, each on its own connections - one to the hotel
+    # database, one to the broker - so neither ever waits for a connection a request is holding.
+    def new_broker() -> RedisStreamBroker:
+        # No retries inside the Redis client, and two-second timeouts: a broker that is down shows up
+        # in the relay's and the email service's own loops, which say so once and try every second.
+        port = int(os.getenv("HOTEL_BROKER_PORT", "6380"))
+        return RedisStreamBroker(lambda: Redis(host="localhost", port=port, decode_responses=True,
+                                               retry=Retry(NoBackoff(), 0), socket_connect_timeout=2,
+                                               socket_timeout=2))
+
+    def before_mark(note_id: int) -> None:
+        # Step 2: the relay dies after the broker has the note and before the outbox says so.
+        if os.getenv("HOTEL_CRASH_BEFORE_MARK") == "1":
+            print(f"HOTEL_CRASH_BEFORE_MARK: note {note_id} is published and not marked sent - stopping now.",
+                  flush=True)
+            os._exit(1)
+
+    relay = OutboxRelay(create_engine(engine.url, pool_size=1, max_overflow=0, pool_pre_ping=True),
+                        new_broker(), before_mark)
+    emails = EmailService(create_engine(engine.url, pool_size=1, max_overflow=0, pool_pre_ping=True),
+                          new_broker(), email)
+
     def unit_of_work(work: Callable[[BookingService, IdempotencyStore], Response]) -> Response:
         # One request: a fresh store over its own session, counted for GET /stats; save what changed
         # at the end. P11 makes it one transaction, shared by the reservations and the idempotency
@@ -151,7 +175,8 @@ def run_api() -> None:
             store = PostgresReservationStore(session, rooms)
             keys = PostgresIdempotencyStore(session)
             deposits = PostgresPaymentService(payments_session)
-            answer = work(BookingService(rooms, CountingReservationStore(store, stats), deposits, notifications,
+            answer = work(BookingService(rooms, CountingReservationStore(store, stats), deposits,
+                                         OutboxNotificationSender(session),
                                          slow_step_seconds=slow_step), keys)
             store.save_changes()
             if not 200 <= answer.status_code < 300:
@@ -177,7 +202,7 @@ def run_api() -> None:
             keys = PostgresIdempotencyStore(session)
             # A read never takes a deposit, so it does not need the payments database.
             service = BookingService(
-                rooms, CountingReservationStore(store, stats), InMemoryPaymentService({}), notifications
+                rooms, CountingReservationStore(store, stats), InMemoryPaymentService({}), OutboxNotificationSender(session)
             )
             return work(service, keys)
 
@@ -191,16 +216,17 @@ def run_api() -> None:
             return ReadAnswer(run_read(engine, work), ReadFrom.PRIMARY)
 
     # Step 4 of P09 starts a second instance with HOTEL_PORT=5081, against the same database.
+    # P12c: the four notification counters on /stats stay 0 - the queue in memory they counted is gone.
+    relay.start()
+    emails.start()
     try:
-        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, notifications.counts,
+        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, lambda: NotificationCounts(0, 0, 0, 0),
                                read_unit_of_work),
                     host="localhost", port=int(os.getenv("HOTEL_PORT", "5080")))
     finally:
-        # P10 Step 6: drain the queue before the worker stops, so a polite shutdown owes nobody
-        # an email. Nothing here helps with kill -9: see docs/queue-trace.md.
-        print("Draining the notification queue...")
-        notifications.close(drain=True)
-        print(f"Notification worker stopped. {notifications.counts()}")
+        relay.stop()
+        emails.stop()
+
 
 if __name__ == "__main__":
     if "--race" in sys.argv:

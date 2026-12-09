@@ -76,12 +76,12 @@ class BookingServiceTests(unittest.TestCase):
         service.reserve(NORA, R7, nov(14, 16))
         self.assertEqual(["R101", "R102"], sender.sent)
 
-    def test_a_failed_confirmation_keeps_the_booking(self):
-        service, store, _ = new_service(failing_sender=True)
-        result = service.reserve(MAYA, R7, nov(12, 14))
-        self.assertEqual("Accepted R101", str(result))
-        self.assertTrue(result.notification_failed)
-        self.assertEqual(1, store.count())
+    def test_a_confirmation_that_cannot_be_written_fails_the_booking(self):
+        # P12c: the note is part of the booking now (a row in its own transaction), so a note that
+        # cannot be written must fail the booking instead of being swallowed.
+        service, _, _ = new_service(failing_sender=True)
+        with self.assertRaises(RuntimeError):
+            service.reserve(MAYA, R7, nov(12, 14))
 
     def test_sms_confirmations_need_no_change_to_booking_service(self):
         sms = SmsNotificationSender()
