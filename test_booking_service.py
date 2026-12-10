@@ -6,9 +6,8 @@ import unittest
 from datetime import date
 
 from hotel_booking.notifications.internal import SmsNotificationSender
-from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService
 from hotel_booking.reservations import BookingService, DateRange, Guest
-from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.reservations.internal import InMemoryFrontDesk, InMemoryReservationStore
 from hotel_booking.rooms import Room
 
 R7 = Room("R7", "Standard")
@@ -39,7 +38,7 @@ def new_service(failing_sender: bool = False):
     """The only place that builds the service: after the refactoring it takes any sender."""
     store = InMemoryReservationStore()
     sender = FakeNotificationSender(failing_sender)
-    return BookingService([R7, R8], store, InMemoryPaymentService(STARTING_BALANCES), sender), store, sender
+    return BookingService([R7, R8], store, InMemoryFrontDesk(), sender), store, sender
 
 
 class BookingServiceTests(unittest.TestCase):
@@ -85,7 +84,7 @@ class BookingServiceTests(unittest.TestCase):
 
     def test_sms_confirmations_need_no_change_to_booking_service(self):
         sms = SmsNotificationSender()
-        service = BookingService([R7, R8], InMemoryReservationStore(), InMemoryPaymentService(STARTING_BALANCES), sms)
+        service = BookingService([R7, R8], InMemoryReservationStore(), InMemoryFrontDesk(), sms)
         service.reserve(MAYA, R7, nov(12, 14))
         self.assertEqual(1, sms.sent)
 

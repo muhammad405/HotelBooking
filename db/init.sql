@@ -9,8 +9,10 @@
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 CREATE TABLE rooms (
-    number text PRIMARY KEY,
-    type   text NOT NULL
+    number     text    PRIMARY KEY,
+    type       text    NOT NULL,
+    -- P12c: the front desk's flag. A room that is out of service cannot be booked or confirmed.
+    in_service boolean NOT NULL DEFAULT true
 );
 
 CREATE TABLE reservations (
@@ -20,13 +22,13 @@ CREATE TABLE reservations (
     room        text NOT NULL,
     check_in    date NOT NULL,
     check_out   date NOT NULL,
-    status      text NOT NULL CHECK (status IN ('Confirmed', 'Cancelled')),
+    status      text NOT NULL CHECK (status IN ('Pending', 'Confirmed', 'Cancelled')),
     CHECK (check_out > check_in),
 
     CONSTRAINT reservations_no_overlap EXCLUDE USING gist (
         room WITH =,
         daterange(check_in, check_out, '[)') WITH &&
-    ) WHERE (status = 'Confirmed')
+    ) WHERE (status IN ('Pending', 'Confirmed'))   -- P12c: the overlap rule counts Pending too
 );
 
 -- P09 Step 1: reservation ids come from here, not from counting the rows.
@@ -72,4 +74,19 @@ CREATE TABLE emails (
     note_id        bigint      PRIMARY KEY,
     reservation_id text        NOT NULL,
     sent_at        timestamptz NOT NULL DEFAULT now()
+);
+
+-- P12c Step 3: the saga's own record. One row per booking: how far it got, and what the guest was told.
+-- Every step of the saga writes it in the same hotel transaction as the step itself.
+CREATE TABLE saga_runs (
+    reservation_id text          PRIMARY KEY,
+    state          text          NOT NULL CHECK (state IN ('room_reserved', 'charged', 'done',
+                                                           'compensating', 'compensated', 'stuck')),
+    guest_email    text          NOT NULL,
+    amount         numeric(10,2) NOT NULL,
+    charge_request text          NOT NULL,
+    refund_request text,
+    outcome        text          CHECK (outcome IN ('Booked', 'DepositDeclined', 'RoomWithdrawn', 'DepositUnconfirmed')),
+    note           text,
+    updated_at     timestamptz   NOT NULL DEFAULT now()
 );

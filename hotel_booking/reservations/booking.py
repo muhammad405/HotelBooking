@@ -6,13 +6,13 @@ from decimal import Decimal
 from typing import Protocol
 
 from hotel_booking.notifications import Confirmation, NotificationSender
-from hotel_booking.payments import PaymentService, PaymentStatus
 from hotel_booking.reservations.domain import DateRange, Guest, Reservation
 from hotel_booking.rooms import Room
 
 
 # P12b: what a booking takes from the guest's account, per night, in euros. The deposit is not given
 # back when a guest cancels: that is the hotel's rule (Docs/adr-007-two-phase-commit.md).
+# P12c: the saga (hotel_booking/api_saga.py) takes it through the card company.
 DEPOSIT_PER_NIGHT = Decimal(120)
 
 
@@ -41,15 +41,26 @@ class BookingResult:
         return self.outcome if self.reservation_id is None else f"{self.outcome} {self.reservation_id}"
 
 
-class BookingService:
-    """Owns the booking rule. Uses only the public contracts of Rooms, Payments and Notifications."""
+class FrontDesk(Protocol):
+    """P12c: the front desk knows which rooms are out of service today - a burst pipe, a broken lock.
+    It is asked live, every time: a room can go out of service while a booking of it is being made."""
 
-    def __init__(self, rooms: list[Room], store: ReservationStore, payments: PaymentService,
+    def in_service(self, room: Room) -> bool: ...
+
+
+class BookingService:
+    """Owns the booking rule. Uses only the public contracts of Rooms and Notifications.
+
+    P12c: a booking is three steps, hold, confirm and release, and the saga in api_saga.py takes the
+    deposit between them. Reservations never learns that money exists.
+    """
+
+    def __init__(self, rooms: list[Room], store: ReservationStore, front_desk: FrontDesk,
                  notifications: NotificationSender,
                  slow_step_seconds: float = 0) -> None:
         self.rooms = rooms
         self.store = store
-        self.payments = payments
+        self.front_desk = front_desk
         self.notifications = notifications
         self.slow_step_seconds = slow_step_seconds
 
@@ -57,21 +68,27 @@ class BookingService:
         return [room for room in self.rooms if not self.store.has_overlap(room, stay)]
 
     def reserve(self, guest: Guest, room: Room, stay: DateRange) -> BookingResult:
+        """The whole booking with no card company in between: hold, then confirm. The P06 demo and race
+        use it on a list in memory; the web app goes through the saga instead."""
+        held = self.hold(guest, room, stay)
+        if held.reservation_id is None:
+            return held
+        if not self.can_confirm(held.reservation_id):
+            self.release(held.reservation_id)
+            return BookingResult("Unavailable")
+        self.confirm(held.reservation_id)
+        return BookingResult("Accepted", held.reservation_id)
+
+    def hold(self, guest: Guest, room: Room, stay: DateRange) -> BookingResult:
+        """Saga step 1: write the reservation as Pending, which holds the room. Nothing is paid yet."""
         if not stay.is_valid():
             return BookingResult("InvalidDates")
-        if self.store.has_overlap(room, stay):
+        if not self.front_desk.in_service(room) or self.store.has_overlap(room, stay):
             return BookingResult("Unavailable")
 
         time.sleep(self.slow_step_seconds)  # 0 normally; the race tool makes this step slow
 
-        reservation = Reservation(self.store.next_reservation_id(), guest, room, stay)
-        # P12b: the deposit comes before the save, so a guest who cannot pay leaves nothing behind.
-        # In PostgreSQL the two writes are in two databases, and main.py commits both or neither.
-        paid = self.payments.take_deposit(reservation.id, guest.email, DEPOSIT_PER_NIGHT * stay.nights())
-        if paid == PaymentStatus.DECLINED:
-            return BookingResult("DepositDeclined")
-        if paid == PaymentStatus.UNAVAILABLE:
-            return BookingResult("PaymentsUnavailable")
+        reservation = Reservation(self.store.next_reservation_id(), guest, room, stay)  # born Pending
         try:
             self.store.save(reservation)
         except OverlapRejected:
@@ -79,14 +96,31 @@ class BookingService:
             # The check was honest when it ran; it had simply stopped being true. The guest gets the
             # same answer either way.
             return BookingResult("Unavailable")
+        return BookingResult("Held", reservation.id)
+
+    def can_confirm(self, reservation_id: str) -> bool:
+        """Saga step 3, asked first: is the held room still in service? The front desk has the last word."""
+        reservation = self.store.find(reservation_id)
+        return reservation is not None and self.front_desk.in_service(reservation.room)
+
+    def confirm(self, reservation_id: str) -> None:
+        """Saga step 3: the reservation is Confirmed, and its confirmation is written in the same
+        transaction - the outbox row. A note that cannot be written fails the step."""
+        reservation = self.store.find(reservation_id)
+        if reservation is None or not reservation.confirm():
+            raise LookupError(f"There is no held reservation {reservation_id} to confirm.")
         # Notifications gets its own message: the five fields it needs, not the Reservation.
-        # P12c: no try/except here any more. The sender writes a note in this booking's own
-        # transaction, so a note that cannot be written must fail the booking: swallowing the error
-        # would commit a booking that nothing remembers owes the guest an email. (P10's rule, "a
-        # failed message must not undo the booking", was right for a queue in memory.)
+        # P12c: no try/except here: the sender writes a note in this transaction, so a note that cannot
+        # be written must fail the step instead of committing a booking nothing remembers owes an email.
         self.notifications.send_confirmation(
-            Confirmation(reservation.id, guest.email, room.number, stay.check_in, stay.check_out))
-        return BookingResult("Accepted", reservation.id)
+            Confirmation(reservation.id, reservation.guest.email, reservation.room.number,
+                         reservation.stay.check_in, reservation.stay.check_out))
+
+    def release(self, reservation_id: str) -> None:
+        """The saga decided "not booked": the held room is let go. Already let go is fine."""
+        reservation = self.store.find(reservation_id)
+        if reservation is not None:
+            reservation.release()
 
     def find_reservation(self, reservation_id: str) -> Reservation | None:
         """Find a reservation by its public ID."""

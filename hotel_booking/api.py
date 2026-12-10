@@ -20,9 +20,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from hotel_booking.api_cache import AvailabilityCache
+from hotel_booking.api_saga import BookingSaga, Outcome, SagaAnswer
 from hotel_booking.api_reads import ReadAnswer, ReadFrom, ReadYourWrites
 from hotel_booking.notifications import NotificationCounts
-from hotel_booking.reservations import (BookingResult, BookingService, DateRange, Guest, IdempotencyStore, Reservation,
+from hotel_booking.reservations import (BookingService, DateRange, Guest, IdempotencyStore, Reservation,
                                         ReservationStore)
 from hotel_booking.rooms import Room
 
@@ -108,21 +109,33 @@ def hash_request(*values: str) -> str:
     return hashlib.md5("|".join(values).encode("utf-8")).hexdigest()
 
 
-def to_http(result: BookingResult) -> JSONResponse:
-    """Turns a booking answer into an HTTP status code and a JSON body (L04)."""
-    if result.outcome == "Accepted":
-        return JSONResponse({"id": result.reservation_id, "status": "Confirmed",
-                             "notificationFailed": result.notification_failed}, 201)
-    if result.outcome == "Unavailable":
-        return problem(409, "Unavailable", "The room is booked for at least one night of this stay.")
-    if result.outcome == "DepositDeclined":
-        return problem(402, "DepositDeclined", "The deposit for this stay could not be taken.")
-    if result.outcome == "PaymentsUnavailable":
-        return problem(503, "NotBooked", "The payments database did not answer, so nothing was booked.")
+def to_http(answer: SagaAnswer) -> JSONResponse:
+    """Turns the saga's answer into an HTTP status code and a JSON body (L04)."""
+    if answer.outcome == Outcome.BOOKED:
+        # The confirmation is a row in the same commit as the booking (the outbox): it cannot fail apart.
+        return JSONResponse({"id": answer.reservation_id, "status": "Confirmed", "notificationFailed": False}, 201)
+    if answer.outcome == Outcome.DEPOSIT_DECLINED:
+        return problem(402, "DepositDeclined", "The card company declined the deposit for this stay. Nothing was taken.")
+    if answer.outcome == Outcome.ROOM_WITHDRAWN:
+        return problem(409, "RoomWithdrawn", "The room went out of service before the booking could be confirmed. "
+                                             "Any deposit taken is being refunded.")
+    if answer.outcome == Outcome.DEPOSIT_UNCONFIRMED:
+        return problem(503, "DepositUnconfirmed", "The card company did not answer, so nothing was booked. "
+                                                  "Any deposit it took will be refunded.")
+    if answer.in_progress:
+        response = problem(409, "BookingInProgress", "This booking is still being made. Send the same request "
+                                                     "again in a moment.")
+        response.headers["Retry-After"] = "1"
+        return response
+    if answer.key_reused:
+        return problem(422, "IdempotencyKeyReused", "This key was used for a different request.")
+    if answer.refused == "Unavailable":
+        return problem(409, "Unavailable", "The room is booked, or out of service, for at least one night of this stay.")
     return problem(400, "InvalidDates", "checkOut must be after checkIn.")
 
 
 def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache,
+               saga: BookingSaga,
                notification_counts: Callable[[], NotificationCounts] | None = None,
                read_unit_of_work: ReadUnitOfWork | None = None,
                read_your_writes: ReadYourWrites | None = None) -> FastAPI:
@@ -212,35 +225,14 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
             return problem(400, "UnknownRoom", f"There is no room {body['room']}.")
         guest, stay = Guest(body["guestName"], body["guestEmail"]), DateRange(check_in, check_out)
 
-        # P11: no Idempotency-Key header means exactly the P10 behaviour. Only a request that
-        # carries one takes the new path.
+        # P11: a request that carries an Idempotency-Key is made once, however often it is sent.
+        # P12c: the booking is a saga - hold, charge, confirm - and the saga claims the key in its first step.
         key = idempotency_key or None
         request_hash = hash_request(*(body[field] for field in FIELDS))
 
-        def book(service: BookingService, keys: IdempotencyStore) -> Response:
-            if key is None:
-                return to_http(service.reserve(guest, room, stay))
-
-            # 1. Claim the key. The database decides who was first.
-            claim = keys.claim(key, request_hash)
-            if not claim.claimed:
-                # 2. Seen before. Is it the same request, or the same key on a different one?
-                if claim.stored_hash != request_hash:
-                    return problem(422, "IdempotencyKeyReused", "This key was used for a different request.")
-                return JSONResponse({"id": claim.stored_reservation_id, "status": "Confirmed",
-                                     "notificationFailed": False}, 201)
-
-            # 3. A new key: do the booking exactly as P10 does.
-            booking = service.reserve(guest, room, stay)
-            if booking.outcome == "Accepted" and booking.reservation_id is not None:
-                keys.complete(key, booking.reservation_id)  # 4. the key now answers for this reservation
-            else:
-                keys.release(key)  # refused: let a later attempt try again
-            return to_http(booking)
-
-        answer = unit_of_work(book)
+        answer = to_http(saga.book(guest, room, stay, key, request_hash))
         if answer.status_code == 201:
-            cache.invalidate()  # after the unit of work: the booking is saved in PostgreSQL
+            # The saga cleared the search cache after each step that held or let go of a room.
             own_writes.remember(answer)
         return answer
 

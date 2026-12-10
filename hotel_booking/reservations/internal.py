@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from hotel_booking.reservations.booking import OverlapRejected
-from hotel_booking.reservations.domain import DateRange, Guest, Reservation
+from hotel_booking.reservations.domain import DateRange, Guest, Reservation, ReservationStatus
 from hotel_booking.reservations.idempotency import KeyClaim
 from hotel_booking.rooms import Room
 
@@ -83,6 +83,21 @@ class InMemoryIdempotencyStore:
         # again. In PostgreSQL the rolled-back transaction does this; here it is explicit.
         with self._lock:
             self._keys.pop(key, None)
+
+    def release_for(self, reservation_id: str) -> None:
+        with self._lock:
+            for key in [key for key, (_, stored) in self._keys.items() if stored == reservation_id]:
+                del self._keys[key]
+
+
+class InMemoryFrontDesk:
+    """P12c: the front desk on a set. A test takes a room out of service by adding its number."""
+
+    def __init__(self) -> None:
+        self.out_of_service: set[str] = set()
+
+    def in_service(self, room: Room) -> bool:
+        return room.number not in self.out_of_service
 
 
 class ReservationsTables(DeclarativeBase):
@@ -159,9 +174,7 @@ class PostgresReservationStore:
         if row is None:
             return None
         reservation = Reservation(row.id, Guest(row.guest_name, row.guest_email), self._rooms[row.room],
-                                  DateRange(row.check_in, row.check_out))
-        if row.status == "Cancelled":
-            reservation.cancel()
+                                  DateRange(row.check_in, row.check_out), ReservationStatus(row.status))
         self._loaded.append((row, reservation))
         return reservation
 
@@ -178,9 +191,10 @@ class PostgresReservationStore:
 
     @staticmethod
     def _confirmed(room: Room, stay: DateRange):
-        # Confirmed reservations of this room that share at least one night with the stay.
+        # P12c: Pending holds the room exactly as Confirmed does, so both count.
+        # Reservations of this room that share at least one night with the stay.
         return select(ReservationRow.id).where(
-            ReservationRow.room == room.number, ReservationRow.status == "Confirmed",
+            ReservationRow.room == room.number, ReservationRow.status.in_(("Pending", "Confirmed")),
             ReservationRow.check_in < stay.check_out, stay.check_in < ReservationRow.check_out)
 
 
@@ -219,3 +233,18 @@ class PostgresIdempotencyStore:
             return
         self._session.delete(row)
         self._session.flush()
+
+    def release_for(self, reservation_id: str) -> None:
+        self._session.execute(text("DELETE FROM idempotency_keys WHERE reservation_id = :id"),
+                              {"id": reservation_id})
+
+
+class PostgresFrontDesk:
+    """P12c: reads rooms.in_service on the caller's session, so the answer is part of that transaction."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def in_service(self, room: Room) -> bool:
+        return bool(self._session.execute(text("SELECT in_service FROM rooms WHERE number = :room"),
+                                          {"room": room.number}).scalar())
