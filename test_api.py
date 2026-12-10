@@ -417,5 +417,23 @@ class DepositTests(unittest.TestCase):
                          "the room is free for the next guest")
 
 
+class CrashForTest(Exception):
+    """Stands in for the app dying after the card company took the money."""
+
+
+class SagaAnswerTests(unittest.TestCase):
+    def test_a_repeat_while_the_booking_is_unfinished_is_told_to_wait(self) -> None:
+        def crash(charge_request: str) -> None:
+            raise CrashForTest(charge_request)
+
+        client = TestClient(new_app(after_charge=crash)[0])
+        with self.assertRaises(CrashForTest):
+            client.post("/reservations", json=MAYA, headers={"Idempotency-Key": "k-7f3a"})
+        repeat = client.post("/reservations", json=MAYA, headers={"Idempotency-Key": "k-7f3a"})
+        self.assertEqual(409, repeat.status_code)
+        self.assertEqual("BookingInProgress", repeat.json()["title"])
+        self.assertEqual("1", repeat.headers["Retry-After"])
+
+
 if __name__ == "__main__":
     unittest.main()

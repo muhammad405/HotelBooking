@@ -216,6 +216,10 @@ def run_api() -> None:
 
     # Step 4 of P09 starts a second instance with HOTEL_PORT=5081, against the same database.
     # P12c: the four notification counters on /stats stay 0 - the queue in memory they counted is gone.
+    # P12c Step 4: before the app takes a single request, every booking a crash left halfway is carried
+    # on from what saga_runs says - the same code a request runs, so a resumed charge is the same charge.
+    for reservation_id, found, ended in saga.resume_unfinished():
+        print(f"Recovery: {reservation_id} was {found}, now {ended}.", flush=True)
     relay.start()
     emails.start()
     try:
