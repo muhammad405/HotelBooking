@@ -125,6 +125,8 @@ class ApiTests(unittest.TestCase):
             "room": "R7",
             "checkIn": "2026-11-12",
             "checkOut": "2026-11-14",
+            "specialRequest": None,
+            "version": {},
         }, response.json())
 
         missing = client.get("/reservations/R999")
@@ -433,6 +435,40 @@ class SagaAnswerTests(unittest.TestCase):
         self.assertEqual(409, repeat.status_code)
         self.assertEqual("BookingInProgress", repeat.json()["title"])
         self.assertEqual("1", repeat.headers["Retry-After"])
+
+
+def edit_request(client: TestClient, text: str | None, based_on: dict[str, int]):
+    return client.put("/reservations/R101/special-request", json={"specialRequest": text, "basedOn": based_on})
+
+
+class SpecialRequestTests(unittest.TestCase):
+    """P12c Step 5: one counter per machine, compared on every edit."""
+
+    def test_an_edit_based_on_the_stored_version_is_accepted_and_counted(self) -> None:
+        client = new_client()
+        client.post("/reservations", json=MAYA)
+        accepted = edit_request(client, "late checkout", {})
+        self.assertEqual(200, accepted.status_code)
+        self.assertEqual({"id": "R101", "specialRequest": "late checkout", "version": {"A": 1}}, accepted.json())
+
+    def test_an_edit_based_on_an_older_version_is_refused(self) -> None:
+        client = new_client()
+        client.post("/reservations", json=MAYA)
+        edit_request(client, "late checkout", {})
+        stale = edit_request(client, "early check-in", {})  # read before the late checkout was saved
+        self.assertEqual(409, stale.status_code)
+        self.assertEqual("VersionStale", stale.json()["title"])
+
+    def test_two_edits_that_never_saw_each_other_are_both_kept(self) -> None:
+        app, store = new_app()
+        client = TestClient(app)
+        client.post("/reservations", json=MAYA)
+        edit_request(client, "late checkout", {})  # machine A: now {"A": 1}
+        clash = edit_request(client, "extra bed", {"B": 1})  # the tablet, machine B, offline
+        self.assertEqual(409, clash.status_code)
+        self.assertEqual("EditClash", clash.json()["title"])
+        self.assertEqual([("R101", "late checkout", {"A": 1}, "extra bed", {"B": 1})], store.clashes)
+        self.assertEqual("late checkout", client.get("/reservations/R101").json()["specialRequest"])
 
 
 if __name__ == "__main__":

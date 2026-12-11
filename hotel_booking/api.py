@@ -24,7 +24,7 @@ from hotel_booking.api_saga import BookingSaga, Outcome, SagaAnswer
 from hotel_booking.api_reads import ReadAnswer, ReadFrom, ReadYourWrites
 from hotel_booking.notifications import NotificationCounts
 from hotel_booking.reservations import (BookingService, DateRange, Guest, IdempotencyStore, Reservation,
-                                        ReservationStore)
+                                        ReservationStore, SpecialRequestEdit, SpecialRequestState)
 from hotel_booking.rooms import Room
 
 # One request's work. The endpoint hands unit_of_work a function that does the work with a BookingService
@@ -37,6 +37,11 @@ ReadUnitOfWork = Callable[[ReadFrom, Work], ReadAnswer]
 FIELDS = ("guestName", "guestEmail", "room", "checkIn", "checkOut")
 BODY_DETAIL = "The body must be JSON with guestName, guestEmail, room, checkIn and checkOut."
 DATE_DETAIL = "checkIn and checkOut must be dates such as 2026-11-12."
+# P12c Step 5: the special request is 1 to 200 characters (or null for nothing); basedOn is a counter per machine.
+SPECIAL_REQUEST_LIMIT = 200
+MAX_COUNTER = 1_000_000
+EDIT_DETAIL = ("The body must be JSON with specialRequest (null, or 1 to 200 characters) and basedOn "
+               "(a whole-number counter per machine, such as {\"A\": 1}).")
 
 
 class Stats:
@@ -87,11 +92,29 @@ class CountingReservationStore:
         self._stats.add("databaseQueries")
         return self._store.count_confirmed(room, stay)
 
+    def lock_special_request(self, reservation_id: str) -> SpecialRequestState | None:
+        self._stats.add("databaseQueries")
+        return self._store.lock_special_request(reservation_id)
+
+    def write_special_request(self, reservation_id: str, request_text: str | None, version: dict[str, int]) -> None:
+        self._stats.add("databaseQueries")
+        self._store.write_special_request(reservation_id, request_text, version)
+
+    def keep_clash(self, reservation_id: str, kept: SpecialRequestState, other_text: str | None,
+                   other_version: dict[str, int]) -> None:
+        self._stats.add("databaseQueries")
+        self._store.keep_clash(reservation_id, kept, other_text, other_version)
+
 
 def problem(status: int, title: str, detail: str) -> JSONResponse:
     """Problem details (RFC 9457): every error has the same three keys."""
     return JSONResponse({"title": title, "status": status, "detail": detail}, status,
                         media_type="application/problem+json")
+
+
+class KeepsChanges(JSONResponse):
+    """An error answer whose writes must still commit: a clash is kept for the front desk even though the
+    editor is told 409. The unit of work rolls back every other non-2xx answer."""
 
 
 def parse_date(text: Any) -> date | None:
@@ -132,6 +155,40 @@ def to_http(answer: SagaAnswer) -> JSONResponse:
     if answer.refused == "Unavailable":
         return problem(409, "Unavailable", "The room is booked, or out of service, for at least one night of this stay.")
     return problem(400, "InvalidDates", "checkOut must be after checkIn.")
+
+
+def edit_to_http(edit: SpecialRequestEdit, reservation_id: str) -> JSONResponse:
+    """P12c Step 5: what happened to one special-request edit."""
+    if edit.outcome == "Applied":
+        return JSONResponse({"id": reservation_id, "specialRequest": edit.text, "version": edit.version})
+    if edit.outcome == "Stale":
+        return problem(409, "VersionStale", "Your copy is older than the reservation's: read it again, then make "
+                                            "your change.")
+    if edit.outcome == "Clash":
+        return KeepsChanges(
+            {"title": "EditClash", "status": 409,
+             "detail": "This change and the reservation's were made without seeing each other. "
+                       "Both are kept; the front desk will decide."},
+            409, media_type="application/problem+json")
+    if edit.outcome == "Ahead":
+        return problem(400, "InvalidRequest", "basedOn counts changes on machine A that machine A never made.")
+    return problem(404, "NotFound", f"There is no confirmed reservation {reservation_id}.")
+
+
+def parse_edit(body: Any) -> tuple[str | None, dict[str, int]] | None:
+    """The special request and the version it was based on, or None if the body is not that."""
+    if not isinstance(body, dict) or "specialRequest" not in body or "basedOn" not in body:
+        return None
+    request_text, based_on = body["specialRequest"], body["basedOn"]
+    # null is the only way to say "nothing": an empty text is refused, not stored as a second "nothing".
+    if request_text is not None and (not isinstance(request_text, str)
+                                     or not 1 <= len(request_text) <= SPECIAL_REQUEST_LIMIT):
+        return None
+    if not isinstance(based_on, dict) or not all(
+            isinstance(name, str) and type(count) is int and 0 <= count <= MAX_COUNTER
+            for name, count in based_on.items()):
+        return None
+    return request_text, based_on
 
 
 def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache,
@@ -251,11 +308,29 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
                 "room": reservation.room.number,
                 "checkIn": reservation.stay.check_in.isoformat(),
                 "checkOut": reservation.stay.check_out.isoformat(),
+                "specialRequest": reservation.special_request,
+                "version": reservation.version,
             })
 
         answer = read(request, lookup)
         answer.result.headers["Hotel-Read-From"] = answer.read_from.value
         return answer.result
+
+    # P12c Step 5: the guest's special request, with the version it was based on.
+    @app.put("/reservations/{reservation_id}/special-request")
+    def update_special_request(reservation_id: str, body: Any = Body(None)) -> Response:
+        edit = parse_edit(body)
+        if edit is None:
+            return problem(400, "InvalidRequest", EDIT_DETAIL)
+        request_text, based_on = edit
+
+        def change(service: BookingService, _keys: IdempotencyStore) -> Response:
+            return edit_to_http(service.edit_special_request(reservation_id, request_text, based_on), reservation_id)
+
+        answer = unit_of_work(change)
+        if answer.status_code == 200:
+            own_writes.remember(answer)  # P12: her next read must show her new version, not the replica's old one
+        return answer
 
     @app.delete("/reservations/{reservation_id}")
     def cancel(reservation_id: str, request: Request) -> Response:

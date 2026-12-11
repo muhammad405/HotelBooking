@@ -52,6 +52,9 @@ class Reservation:
         self.room = room
         self.stay = stay
         self.status = status
+        # P12c Step 5: what the guest asked for (None: nothing), and one counter per machine that changed it.
+        self.special_request: str | None = None
+        self.version: dict[str, int] = {}
 
     # A reservation blocks a request when it holds the same room and shares a night.
     def blocks(self, room: Room, stay: DateRange) -> bool:

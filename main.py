@@ -27,7 +27,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from hotel_booking.api import CountingReservationStore, Stats, create_app
+from hotel_booking.api import CountingReservationStore, KeepsChanges, Stats, create_app
 from hotel_booking.api_saga import BookingSaga, HotelWork, PostgresSagaLog
 from hotel_booking.api_reads import ReadAnswer, ReadFrom
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
@@ -189,8 +189,8 @@ def run_api() -> None:
             answer = work(BookingService(rooms, CountingReservationStore(store, stats), PostgresFrontDesk(session),
                                          OutboxNotificationSender(session), slow_step_seconds=slow_step), keys)
             store.save_changes()
-            if not 200 <= answer.status_code < 300:
-                transaction.rollback()
+            if not 200 <= answer.status_code < 300 and not isinstance(answer, KeepsChanges):
+                transaction.rollback()  # a refused request leaves nothing behind; a kept clash is the exception
                 return answer
             transaction.commit()
             return answer

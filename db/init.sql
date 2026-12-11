@@ -24,6 +24,9 @@ CREATE TABLE reservations (
     check_out   date NOT NULL,
     status      text NOT NULL CHECK (status IN ('Pending', 'Confirmed', 'Cancelled')),
     CHECK (check_out > check_in),
+    -- P12c Step 5: what the guest asked for, and one counter per machine that changed it.
+    special_request text  CHECK (char_length(special_request) BETWEEN 1 AND 200),
+    version         jsonb NOT NULL DEFAULT '{}',
 
     CONSTRAINT reservations_no_overlap EXCLUDE USING gist (
         room WITH =,
@@ -89,4 +92,17 @@ CREATE TABLE saga_runs (
     outcome        text          CHECK (outcome IN ('Booked', 'DepositDeclined', 'RoomWithdrawn', 'DepositUnconfirmed')),
     note           text,
     updated_at     timestamptz   NOT NULL DEFAULT now()
+);
+
+-- P12c Step 5: an edit that neither saw the stored version nor was seen by it. Both are kept here for the
+-- front desk; the reservation keeps the text it had. The same edit sent twice is still one row.
+CREATE TABLE clashes (
+    id             bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    reservation_id text        NOT NULL,
+    kept_request   text,
+    kept_version   jsonb       NOT NULL,
+    other_request  text,
+    other_version  jsonb       NOT NULL,
+    noticed_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE NULLS NOT DISTINCT (reservation_id, other_version, other_request)
 );

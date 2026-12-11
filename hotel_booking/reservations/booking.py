@@ -6,7 +6,8 @@ from decimal import Decimal
 from typing import Protocol
 
 from hotel_booking.notifications import Confirmation, NotificationSender
-from hotel_booking.reservations.domain import DateRange, Guest, Reservation
+from hotel_booking.reservations.domain import DateRange, Guest, Reservation, ReservationStatus
+from hotel_booking.reservations.versions import MACHINE, Comparison, advance, compare
 from hotel_booking.rooms import Room
 
 
@@ -29,6 +30,27 @@ class ReservationStore(Protocol):
     def save(self, reservation: Reservation) -> None: ...
     def find(self, reservation_id: str) -> Reservation | None: ...
     def count_confirmed(self, room: Room, stay: DateRange) -> int: ...
+    # P12c Step 5: the special request and its version.
+    def lock_special_request(self, reservation_id: str) -> SpecialRequestState | None: ...
+    def write_special_request(self, reservation_id: str, request_text: str | None, version: dict[str, int]) -> None: ...
+    def keep_clash(self, reservation_id: str, kept: SpecialRequestState, other_text: str | None,
+                   other_version: dict[str, int]) -> None: ...
+
+
+@dataclass(frozen=True)
+class SpecialRequestState:
+    """What is stored for one reservation's special request: the booking's status, the text and the version."""
+    status: ReservationStatus
+    text: str | None
+    version: dict[str, int]
+
+
+@dataclass(frozen=True)
+class SpecialRequestEdit:
+    """What happened to one edit: Applied, Stale, Clash, Ahead or NotFound."""
+    outcome: str
+    text: str | None = None
+    version: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -129,3 +151,24 @@ class BookingService:
     def cancel(self, reservation_id: str) -> bool:
         reservation = self.store.find(reservation_id)
         return reservation is not None and reservation.cancel()
+
+    def edit_special_request(self, reservation_id: str, text: str | None,
+                             based_on: dict[str, int]) -> SpecialRequestEdit:
+        """P12c Step 5: compare the version the edit was based on with the stored one, counter by counter."""
+        current = self.store.lock_special_request(reservation_id)
+        if current is None or current.status != ReservationStatus.CONFIRMED:
+            return SpecialRequestEdit("NotFound")
+        if based_on.get(MACHINE, 0) > current.version.get(MACHINE, 0):
+            return SpecialRequestEdit("Ahead")  # only this machine counts its own changes
+        comparison = compare(based_on, current.version)
+        if comparison in (Comparison.SAME, Comparison.NEWER):
+            version = advance(based_on, current.version)
+            self.store.write_special_request(reservation_id, text, version)
+            return SpecialRequestEdit("Applied", text, version)
+        if comparison == Comparison.OLDER:
+            if current.text == text:
+                # The same edit again, after its reply was lost: it is already stored.
+                return SpecialRequestEdit("Applied", current.text, current.version)
+            return SpecialRequestEdit("Stale")
+        self.store.keep_clash(reservation_id, current, text, based_on)
+        return SpecialRequestEdit("Clash")

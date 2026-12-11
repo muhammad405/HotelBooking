@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.6.0
+  version: 1.7.0
   description: Search free rooms, book a room and cancel a reservation.
 servers:
   - url: http://localhost:5080
@@ -92,6 +92,39 @@ paths:
         "503":
           $ref: "#/components/responses/Problem"
           description: DepositUnconfirmed when the card company did not answer, so nothing was booked. Any deposit it took will be refunded; the same request can be sent again. (NotBooked, from version 1.5.0, keeps its meaning, nothing was taken.)
+  /reservations/{id}/special-request:
+    put:
+      operationId: editSpecialRequest
+      summary: Change a reservation's special request
+      description: The body says which version of the reservation the editor saw (basedOn, one counter per machine). The app compares counter by counter. The same version is accepted and counted; an older one is refused with VersionStale; a newer one is accepted; one that neither saw the other is kept beside the stored one as a clash (EditClash) for the front desk. This app counts its own changes as machine A and refuses a basedOn that claims more A changes than it ever made.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          example: R101
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SpecialRequestEdit" }
+            example: { specialRequest: late checkout, basedOn: {} }
+      responses:
+        "200":
+          description: Stored. The version is the one to base the next edit on.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpecialRequest" }
+              example: { id: R101, specialRequest: late checkout, version: { A: 1 } }
+        "400":
+          $ref: "#/components/responses/Problem"
+          description: InvalidRequest when the body is not JSON with specialRequest (null, or 1 to 200 characters) and basedOn (whole-number counters), or basedOn counts more changes on machine A than machine A made.
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: NotFound when there is no confirmed reservation with this id.
+        "409":
+          $ref: "#/components/responses/Problem"
+          description: VersionStale when the edit missed a change that is stored; read the reservation again, then change it. EditClash when the edit and the stored request were made without seeing each other; both are kept for the front desk and the reservation keeps its text.
   /reservations/{id}:
     get:
       operationId: findReservation
@@ -183,6 +216,22 @@ components:
         room: { type: string, minLength: 1 }
         checkIn: { type: string, format: date, minLength: 1 }
         checkOut: { type: string, format: date, minLength: 1 }
+    SpecialRequestEdit:
+      type: object
+      required: [specialRequest, basedOn]
+      properties:
+        specialRequest: { type: [string, "null"], minLength: 1, maxLength: 200, description: The new text, or null for no request. }
+        basedOn:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+          description: The version this edit was made from, one counter per machine.
+    SpecialRequest:
+      type: object
+      required: [id, specialRequest, version]
+      properties:
+        id: { type: string, example: R101 }
+        specialRequest: { type: [string, "null"] }
+        version: { type: object, additionalProperties: { type: integer, minimum: 0 } }
     Reservation:
       type: object
       required: [id, status, notificationFailed]
@@ -196,7 +245,7 @@ components:
       properties:
         title:
           type: string
-          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, IdempotencyKeyReused, DepositDeclined, NotBooked, RoomWithdrawn, DepositUnconfirmed, BookingInProgress]
+          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, IdempotencyKeyReused, DepositDeclined, NotBooked, RoomWithdrawn, DepositUnconfirmed, BookingInProgress, VersionStale, EditClash]
           description: The error's name. Clients compare this value; detail is for people. New titles can be added in a later version, so treat a title you do not know as a generic error for its status code.
         status: { type: integer }
         detail: { type: string }
