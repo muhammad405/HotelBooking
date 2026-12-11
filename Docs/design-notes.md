@@ -207,3 +207,4 @@ while the replica is behind, another guest receiving a replica read, and the
 five-second routing window expiring.
 
 # P12c design notes
+If the hotel kept its own money, I would move "a booking and its deposit" inside one database: one transaction, no Pending state, no stuck run and no refund to chase.
